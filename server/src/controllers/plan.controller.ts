@@ -2,7 +2,7 @@ import { Request, Response } from 'express';
 import { catchAsync } from '../utils/catchAsync';
 import { ApiResponseHelper } from '../utils/apiResponse';
 import { PlanService } from '../services/plan.service';
-import { PlanQuerySchema, CreatePlanSchema, UpdatePlanSchema } from '../validators/plan.validator';
+import { PlanQuerySchema, CreatePlanSchema, UpdatePlanSchema, PlanAvailabilityQuerySchema } from '../validators/plan.validator';
 
 export const listPlans = catchAsync(async (req: Request, res: Response) => {
   const query = PlanQuerySchema.parse(req.query);
@@ -43,6 +43,7 @@ export const deletePlan = catchAsync(async (req: Request, res: Response) => {
 });
 
 export const checkPlanAvailability = catchAsync(async (req: Request, res: Response) => {
-  const result = await PlanService.isAvailable(req.params.id);
+  const { quantity } = PlanAvailabilityQuerySchema.parse(req.query);
+  const result = await PlanService.isAvailable(req.params.id, quantity);
   return ApiResponseHelper.sendSuccess(res, 'Plan availability checked', result);
 });

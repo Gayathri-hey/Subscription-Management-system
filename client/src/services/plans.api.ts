@@ -32,6 +32,7 @@ export interface PlanListQuery {
   search?: string;
   status?: string;
   billingInterval?: string;
+  onlyAvailable?: boolean;
   sortBy?: string;
   sortOrder?: 'asc' | 'desc';
 }
@@ -50,7 +51,7 @@ export interface PlanPayload {
   setupFee?: number;
   status?: 'draft' | 'active' | 'archived';
   isPublic?: boolean;
-  taxRule?: string;
+  taxRule?: string | null;
   autoClose?: boolean;
   allowEarlyClosure?: boolean;
   allowPause?: boolean;
@@ -85,6 +86,8 @@ export const plansApi = {
   delete: (id: string) =>
     apiClient.delete(`/plans/${id}`),
 
-  checkAvailability: (id: string) =>
-    apiClient.get<{ available: boolean; reason?: string }>(`/plans/${id}/available`),
+  checkAvailability: (id: string, quantity?: number) =>
+    apiClient.get<{ available: boolean; reason?: string; minimumQuantity?: number }>(`/plans/${id}/available`, {
+      params: quantity !== undefined ? { quantity } : undefined,
+    }),
 };

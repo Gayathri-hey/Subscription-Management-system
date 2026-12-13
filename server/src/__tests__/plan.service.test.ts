@@ -366,3 +366,71 @@ describe('Plan — Trial Period & Setup Fee', () => {
     expect(parseFloat((plan as any).setupFee.toString())).toBe(0);
   });
 });
+
+// ─── Validation & Subscription Selection Guards ───────────────────────────────
+
+describe('Plan — Validation & Selection Guards', () => {
+  it('rejects negative billingPrice and setupFee', async () => {
+    await expect(PlanService.create(basePlanInput({ billingPrice: -10 }))).rejects.toThrow('negative');
+    await expect(PlanService.create(basePlanInput({ setupFee: -5 }))).rejects.toThrow('negative');
+  });
+
+  it('rejects minimumQuantity less than 1', async () => {
+    await expect(PlanService.create(basePlanInput({ minimumQuantity: 0 }))).rejects.toThrow('at least 1');
+  });
+
+  it('rejects endDate earlier than startDate on create and update', async () => {
+    await expect(
+      PlanService.create(basePlanInput({ startDate: new Date('2026-06-01'), endDate: new Date('2026-05-01') }))
+    ).rejects.toThrow('End date');
+
+    const created = await PlanService.create(basePlanInput({ startDate: new Date('2026-06-01'), endDate: new Date('2026-12-31') }));
+    await expect(
+      PlanService.update((created as any)._id.toString(), { endDate: new Date('2026-01-01') })
+    ).rejects.toThrow('End date');
+  });
+
+  it('accepts uppercase billing intervals (DAILY, WEEKLY, MONTHLY, YEARLY) and rejects invalid ones', async () => {
+    const p = await PlanService.create(basePlanInput({ billingInterval: 'MONTHLY' as any }));
+    expect(p.billingCycle).toBe('monthly');
+    await expect(PlanService.create(basePlanInput({ billingInterval: 'HOURLY' as any }))).rejects.toThrow('Billing interval');
+  });
+
+  it('enforces minimumQuantity in isAvailable and assertAvailableForSubscription', async () => {
+    const plan = await PlanService.create(basePlanInput({
+      minimumQuantity: 5,
+      startDate: new Date('2024-01-01'),
+      endDate: new Date('2099-12-31'),
+    }));
+    const id = (plan as any)._id.toString();
+
+    const tooLow = await PlanService.isAvailable(id, 3);
+    expect(tooLow.available).toBe(false);
+    expect(tooLow.reason).toMatch(/minimum quantity/i);
+
+    await expect(PlanService.assertAvailableForSubscription(id, 3)).rejects.toThrow(/minimum quantity/i);
+    const valid = await PlanService.assertAvailableForSubscription(id, 5);
+    expect(valid._id.toString()).toBe(id);
+  });
+
+  it('prevents expired or inactive plans from being selected via assertAvailableForSubscription', async () => {
+    const expired = await PlanService.create(basePlanInput({
+      startDate: new Date('2020-01-01'),
+      endDate: new Date('2021-01-01'),
+    }));
+    await expect(PlanService.assertAvailableForSubscription((expired as any)._id.toString())).rejects.toThrow(/expired/i);
+
+    const archived = await PlanService.create(basePlanInput({ status: 'archived' }));
+    await expect(PlanService.assertAvailableForSubscription((archived as any)._id.toString())).rejects.toThrow(/archived/i);
+  });
+
+  it('excludes expired and inactive plans when onlyAvailable=true', async () => {
+    await PlanService.create(basePlanInput({ name: 'Active Valid', startDate: new Date('2024-01-01'), endDate: new Date('2099-12-31'), status: 'active' }));
+    await PlanService.create(basePlanInput({ name: 'Expired Plan', startDate: new Date('2020-01-01'), endDate: new Date('2021-01-01'), status: 'active' }));
+    await PlanService.create(basePlanInput({ name: 'Draft Plan', status: 'draft' }));
+
+    const result = await PlanService.list({ page: 1, limit: 10, onlyAvailable: true, sortBy: 'createdAt', sortOrder: 'desc' });
+    expect(result.plans).toHaveLength(1);
+    expect(result.plans[0].name).toBe('Active Valid');
+  });
+});

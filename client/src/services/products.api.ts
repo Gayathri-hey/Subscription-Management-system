@@ -1,5 +1,4 @@
 import { apiClient } from './apiClient';
-import type { ApiResponse } from '@/types/api';
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
@@ -59,7 +58,7 @@ export interface ProductPayload {
   notes?: string;
   status?: 'draft' | 'active' | 'archived';
   isRecurring?: boolean;
-  taxRule?: string;
+  taxRule?: string | null;
 }
 
 export interface VariantPayload {

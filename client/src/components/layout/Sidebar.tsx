@@ -12,6 +12,7 @@ import {
   UserCheck,
   User,
   Shield,
+  ShieldCheck,
   Briefcase,
   LogOut,
   X,
@@ -38,6 +39,7 @@ const ADMIN_NAV_ITEMS: NavItem[] = [
   { title: 'Staff Management', path: ROUTE_PATHS.ADMIN_STAFF, icon: UserCheck, badge: 'Staff' },
   { title: 'Product Catalog', path: ROUTE_PATHS.ADMIN_PRODUCTS, icon: Package },
   { title: 'Subscription Plans', path: ROUTE_PATHS.ADMIN_PLANS, icon: Layers },
+  { title: 'Tax Rules', path: ROUTE_PATHS.ADMIN_TAXES, icon: ShieldCheck },
   { title: 'Financial Reports', path: ROUTE_PATHS.ADMIN_REPORTS, icon: BarChart3 },
   { title: 'System Settings', path: ROUTE_PATHS.ADMIN_SETTINGS, icon: Settings },
 ];

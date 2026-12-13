@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction, ErrorRequestHandler } from 'express';
+import { ZodError } from 'zod';
 import logger from '../utils/logger';
 import { config } from '../config/env';
 import { FieldError } from '../types';
@@ -119,6 +120,13 @@ export const errorHandler: ErrorRequestHandler = (
 
   if (err instanceof AppError) {
     error = err;
+  } else if (err instanceof ZodError || err?.name === 'ZodError') {
+    const issues: any[] = err.issues || err.errors || [];
+    const fieldErrors: FieldError[] = issues.map((item: any) => ({
+      field: Array.isArray(item.path) ? item.path.join('.') : String(item.path || ''),
+      message: item.message,
+    }));
+    error = new ValidationError('Validation failed', fieldErrors);
   } else if (err.name === 'CastError') {
     error = handleCastErrorDB(err);
   } else if (err.code === 11000) {

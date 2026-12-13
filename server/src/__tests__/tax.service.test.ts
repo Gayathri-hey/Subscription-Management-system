@@ -125,7 +125,10 @@ describe('TaxService.calculate — Error Cases', () => {
   });
 
   it('throws BadRequestError for expired tax rule', async () => {
-    const rule = await seedTaxRule({ effectiveUntil: new Date('2020-01-01') });
+    const rule = await seedTaxRule({
+      effectiveFrom: new Date('2019-01-01'),
+      effectiveUntil: new Date('2020-01-01'),
+    });
     await expect(TaxService.calculate(100, rule._id.toString())).rejects.toThrow('expired');
   });
 
@@ -174,5 +177,49 @@ describe('TaxService.applyToLineItem', () => {
     expect(parseFloat(result.lineSubtotal.toString())).toBeCloseTo(300, 2);
     expect(parseFloat(result.taxAmount.toString())).toBeCloseTo(30, 2);
     expect(parseFloat(result.lineTotal.toString())).toBeCloseTo(330, 2);
+  });
+});
+
+describe('TaxService — Validation & Compound Tax', () => {
+  it('rejects tax rate outside 0-100 and invalid effective dates', async () => {
+    await expect(
+      TaxService.create({
+        name: 'Invalid High',
+        code: 'INV-HIGH',
+        taxType: 'vat',
+        rate: 105,
+        country: 'US',
+        isCompound: false,
+        isInclusive: false,
+        status: 'active',
+        effectiveFrom: new Date('2025-01-01'),
+      })
+    ).rejects.toThrow('between 0 and 100');
+
+    await expect(
+      TaxService.create({
+        name: 'Invalid Dates',
+        code: 'INV-DATE',
+        taxType: 'vat',
+        rate: 10,
+        country: 'US',
+        isCompound: false,
+        isInclusive: false,
+        status: 'active',
+        effectiveFrom: new Date('2026-06-01'),
+        effectiveUntil: new Date('2026-01-01'),
+      })
+    ).rejects.toThrow('Effective until');
+  });
+
+  it('calculates compound tax on top of non-compound tax accurately', async () => {
+    const baseTax = await seedTaxRule({ code: 'BASE-10', name: 'Base 10%', rate: Money.toRateDecimal128(10), isCompound: false });
+    const compTax = await seedTaxRule({ code: 'COMP-5', name: 'Compound 5%', rate: Money.toRateDecimal128(5), isCompound: true });
+
+    // Base: 100 -> 10% = 10.00 -> compound base = 110 -> 5% = 5.50 -> taxTotal = 15.50, total = 115.50
+    const res = await TaxService.calculateMultiple(100, [baseTax._id.toString(), compTax._id.toString()], 1);
+    expect(res.baseAmount).toBe('100.00');
+    expect(res.taxTotal).toBe('15.50');
+    expect(res.totalAmount).toBe('115.50');
   });
 });

@@ -1,13 +1,12 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   ShieldCheck, Plus, RefreshCw, AlertCircle, Search, Edit,
-  ToggleLeft, ToggleRight, Loader2, Save, X, Calculator,
+  ToggleLeft, ToggleRight, Loader2, Save, Calculator,
 } from 'lucide-react';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
+import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Badge } from '@/components/ui/badge';
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select';
@@ -15,18 +14,12 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from '@/components/ui/dialog';
 import { Switch } from '@/components/ui/switch';
+import { ConfirmationDialog } from '@/components/shared/ConfirmationDialog';
 import { EmptyState } from '@/components/shared/EmptyState';
-import { LoadingSkeleton } from '@/components/shared/LoadingSkeleton';
+import { TableSkeleton } from '@/components/shared/LoadingSkeleton';
+import { StatusBadge } from '@/components/shared/StatusBadge';
 import { taxesApi, type TaxRule, type TaxRulePayload } from '@/services/taxes.api';
 import { formatDate } from '@/lib/utils';
-
-// ─── Status Config ─────────────────────────────────────────────────────────────
-
-const STATUS_COLORS: Record<string, string> = {
-  active: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
-  inactive: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
-  deprecated: 'bg-slate-500/15 text-slate-400 border-slate-500/30',
-};
 
 const TAX_TYPE_LABELS: Record<string, string> = {
   sales_tax: 'Sales Tax',
@@ -35,13 +28,26 @@ const TAX_TYPE_LABELS: Record<string, string> = {
   custom: 'Custom',
 };
 
-// ─── Empty Form ────────────────────────────────────────────────────────────────
+interface TaxFormState {
+  name: string;
+  code: string;
+  taxType: 'sales_tax' | 'vat' | 'gst' | 'custom';
+  rate: string;
+  country: string;
+  state: string;
+  postalCode: string;
+  isCompound: boolean;
+  isInclusive: boolean;
+  status: 'active' | 'inactive' | 'deprecated';
+  effectiveFrom: string;
+  effectiveUntil: string;
+}
 
-const emptyForm = (): TaxRulePayload => ({
+const emptyForm = (): TaxFormState => ({
   name: '',
   code: '',
   taxType: 'vat',
-  rate: 0,
+  rate: '0',
   country: '',
   state: '',
   postalCode: '',
@@ -49,10 +55,8 @@ const emptyForm = (): TaxRulePayload => ({
   isInclusive: false,
   status: 'active',
   effectiveFrom: new Date().toISOString().slice(0, 10),
-  effectiveUntil: null,
+  effectiveUntil: '',
 });
-
-// ─── Admin Taxes Page ──────────────────────────────────────────────────────────
 
 export const AdminTaxes: React.FC = () => {
   const [taxRules, setTaxRules] = useState<TaxRule[]>([]);
@@ -69,12 +73,16 @@ export const AdminTaxes: React.FC = () => {
   // Form dialog
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<TaxRule | null>(null);
-  const [form, setForm] = useState<TaxRulePayload>(emptyForm());
+  const [form, setForm] = useState<TaxFormState>(emptyForm());
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Calculate dialog
+  // Confirm deactivation dialog
+  const [confirmToggleRule, setConfirmToggleRule] = useState<TaxRule | null>(null);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+
+  // Calculate dialog (delegates all calculations to backend)
   const [calcOpen, setCalcOpen] = useState(false);
   const [calcAmount, setCalcAmount] = useState('');
   const [calcRuleId, setCalcRuleId] = useState('');
@@ -82,8 +90,6 @@ export const AdminTaxes: React.FC = () => {
   const [calcResult, setCalcResult] = useState<any>(null);
   const [calcLoading, setCalcLoading] = useState(false);
   const [calcError, setCalcError] = useState<string | null>(null);
-
-  const [togglingId, setTogglingId] = useState<string | null>(null);
 
   const fetchTaxRules = useCallback(async () => {
     setLoading(true);
@@ -107,11 +113,9 @@ export const AdminTaxes: React.FC = () => {
   }, [page, search, statusFilter, typeFilter]);
 
   useEffect(() => {
-    const timer = setTimeout(fetchTaxRules, 300);
+    const timer = setTimeout(fetchTaxRules, 250);
     return () => clearTimeout(timer);
   }, [fetchTaxRules]);
-
-  // ─── Dialog Helpers ────────────────────────────────────────────────────────
 
   const openCreate = () => {
     setEditingRule(null);
@@ -127,7 +131,7 @@ export const AdminTaxes: React.FC = () => {
       name: rule.name,
       code: rule.code,
       taxType: rule.taxType,
-      rate: parseFloat(rule.rate),
+      rate: String(rule.rate ?? '0'),
       country: rule.country,
       state: rule.state ?? '',
       postalCode: rule.postalCode ?? '',
@@ -135,7 +139,7 @@ export const AdminTaxes: React.FC = () => {
       isInclusive: rule.isInclusive,
       status: rule.status,
       effectiveFrom: rule.effectiveFrom ? new Date(rule.effectiveFrom).toISOString().slice(0, 10) : '',
-      effectiveUntil: rule.effectiveUntil ? new Date(rule.effectiveUntil).toISOString().slice(0, 10) : null,
+      effectiveUntil: rule.effectiveUntil ? new Date(rule.effectiveUntil).toISOString().slice(0, 10) : '',
     });
     setFormErrors({});
     setFormError(null);
@@ -145,10 +149,19 @@ export const AdminTaxes: React.FC = () => {
   const validateForm = (): boolean => {
     const errs: Record<string, string> = {};
     if (!form.name.trim()) errs.name = 'Name is required';
+    else if (form.name.trim().length < 2) errs.name = 'Name must be at least 2 characters';
     if (!form.code.trim()) errs.code = 'Code is required';
-    else if (!/^[A-Z0-9_-]+$/i.test(form.code)) errs.code = 'Invalid code format';
-    if (form.rate < 0 || form.rate > 100) errs.rate = 'Rate must be between 0 and 100';
-    if (!form.country.trim() || form.country.length !== 2) errs.country = 'Must be a 2-letter ISO country code';
+    else if (!/^[A-Z0-9_-]+$/i.test(form.code.trim())) errs.code = 'Invalid code format';
+    const rateVal = Number(form.rate);
+    if (form.rate.trim() === '' || isNaN(rateVal) || rateVal < 0 || rateVal > 100) {
+      errs.rate = 'Rate must be between 0 and 100';
+    }
+    if (!form.country.trim() || form.country.trim().length !== 2) {
+      errs.country = 'Must be a 2-letter ISO country code';
+    }
+    if (form.effectiveFrom && form.effectiveUntil && new Date(form.effectiveUntil) < new Date(form.effectiveFrom)) {
+      errs.effectiveUntil = 'Effective until date must be on or after effective from date';
+    }
     setFormErrors(errs);
     return Object.keys(errs).length === 0;
   };
@@ -159,10 +172,17 @@ export const AdminTaxes: React.FC = () => {
     setFormError(null);
     try {
       const payload: TaxRulePayload = {
-        ...form,
-        code: form.code.toUpperCase(),
-        country: form.country.toUpperCase(),
-        state: form.state?.toUpperCase() || undefined,
+        name: form.name.trim(),
+        code: form.code.trim().toUpperCase(),
+        taxType: form.taxType,
+        rate: Number(form.rate),
+        country: form.country.trim().toUpperCase(),
+        state: form.state.trim() ? form.state.trim().toUpperCase() : undefined,
+        postalCode: form.postalCode.trim() || undefined,
+        isCompound: form.isCompound,
+        isInclusive: form.isInclusive,
+        status: form.status,
+        effectiveFrom: form.effectiveFrom || new Date().toISOString().slice(0, 10),
         effectiveUntil: form.effectiveUntil || null,
       };
       if (editingRule) {
@@ -179,16 +199,25 @@ export const AdminTaxes: React.FC = () => {
     }
   };
 
-  const handleToggleStatus = async (rule: TaxRule) => {
+  const executeToggleStatus = async (rule: TaxRule) => {
     const next = rule.status === 'active' ? 'inactive' : 'active';
     setTogglingId(rule._id);
     try {
       await taxesApi.toggleStatus(rule._id, next);
+      setConfirmToggleRule(null);
       fetchTaxRules();
     } catch (e: any) {
       setError(e?.message || 'Failed to toggle status');
     } finally {
       setTogglingId(null);
+    }
+  };
+
+  const handleToggleClick = (rule: TaxRule) => {
+    if (rule.status === 'active') {
+      setConfirmToggleRule(rule);
+    } else {
+      executeToggleStatus(rule);
     }
   };
 
@@ -201,7 +230,7 @@ export const AdminTaxes: React.FC = () => {
     setCalcError(null);
     setCalcResult(null);
     try {
-      const resp = await taxesApi.calculate(parseFloat(calcAmount), calcRuleId, parseInt(calcQty) || 1);
+      const resp = await taxesApi.calculate(Number(calcAmount), calcRuleId, parseInt(calcQty, 10) || 1);
       setCalcResult(resp.data);
     } catch (e: any) {
       setCalcError(e?.message || 'Calculation failed');
@@ -210,7 +239,14 @@ export const AdminTaxes: React.FC = () => {
     }
   };
 
-  const hasFilters = search || statusFilter || typeFilter;
+  const resetFilters = () => {
+    setSearch('');
+    setStatusFilter('');
+    setTypeFilter('');
+    setPage(1);
+  };
+
+  const hasFilters = Boolean(search || statusFilter || typeFilter);
 
   return (
     <div className="space-y-6">
@@ -219,7 +255,7 @@ export const AdminTaxes: React.FC = () => {
         <div>
           <h2 className="text-2xl font-bold tracking-tight text-foreground">Tax Rules</h2>
           <p className="text-sm text-muted-foreground">
-            Configure tax percentages for products and subscription plans.
+            Configure tax percentages, regional scopes, and inclusive/compound calculation rules.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -231,7 +267,7 @@ export const AdminTaxes: React.FC = () => {
             <Calculator className="h-4 w-4 mr-2" />
             Calculator
           </Button>
-          <Button variant="outline" size="sm" onClick={fetchTaxRules} className="hidden sm:flex">
+          <Button variant="outline" size="sm" onClick={fetchTaxRules} className="hidden sm:flex" aria-label="Refresh tax rules">
             <RefreshCw className="h-4 w-4" />
           </Button>
           <Button id="create-tax-btn" onClick={openCreate}>
@@ -244,13 +280,13 @@ export const AdminTaxes: React.FC = () => {
       {/* Stats */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         {[
-          { label: 'Total Rules', value: total },
-          { label: 'Active', value: taxRules.filter(t => t.status === 'active').length },
-          { label: 'Inactive', value: taxRules.filter(t => t.status === 'inactive').length },
-          { label: 'Deprecated', value: taxRules.filter(t => t.status === 'deprecated').length },
-        ].map(s => (
+          { label: 'Matching Rules', value: total, color: 'text-primary' },
+          { label: 'Active (Page)', value: taxRules.filter((t) => t.status === 'active').length, color: 'text-emerald-400' },
+          { label: 'Inactive (Page)', value: taxRules.filter((t) => t.status === 'inactive').length, color: 'text-amber-400' },
+          { label: 'Deprecated (Page)', value: taxRules.filter((t) => t.status === 'deprecated').length, color: 'text-slate-400' },
+        ].map((s) => (
           <Card key={s.label} className="p-4">
-            <div className="text-2xl font-bold font-mono text-foreground">{s.value}</div>
+            <div className={`text-2xl font-bold font-mono ${s.color}`}>{s.value}</div>
             <div className="text-xs text-muted-foreground mt-1">{s.label}</div>
           </Card>
         ))}
@@ -294,7 +330,7 @@ export const AdminTaxes: React.FC = () => {
               </SelectContent>
             </Select>
             {hasFilters && (
-              <Button variant="ghost" size="sm" onClick={() => { setSearch(''); setStatusFilter(''); setTypeFilter(''); setPage(1); }}>
+              <Button variant="ghost" size="sm" onClick={resetFilters}>
                 Clear
               </Button>
             )}
@@ -309,9 +345,7 @@ export const AdminTaxes: React.FC = () => {
           )}
 
           {loading ? (
-            <div className="space-y-3">
-              {Array.from({ length: 5 }).map((_, i) => <LoadingSkeleton key={i} className="h-16 rounded-lg" />)}
-            </div>
+            <TableSkeleton rows={5} columns={6} />
           ) : taxRules.length === 0 ? (
             <EmptyState
               icon={<ShieldCheck className="h-12 w-12" />}
@@ -320,110 +354,121 @@ export const AdminTaxes: React.FC = () => {
               action={
                 !hasFilters
                   ? <Button onClick={openCreate}><Plus className="h-4 w-4 mr-2" />Add Tax Rule</Button>
-                  : <Button variant="outline" onClick={() => { setSearch(''); setStatusFilter(''); setTypeFilter(''); }}>Clear Filters</Button>
+                  : <Button variant="outline" onClick={resetFilters}>Clear Filters</Button>
               }
             />
           ) : (
             <div className="rounded-xl border border-border/60 overflow-hidden">
-              {/* Table header */}
-              <div className="grid grid-cols-[2fr_1fr_1fr_1fr_1fr_auto] gap-4 px-4 py-3 bg-muted/30 text-xs text-muted-foreground font-semibold uppercase tracking-wider border-b border-border/60">
-                <div>Tax Rule</div>
-                <div>Type</div>
-                <div>Rate</div>
-                <div>Region</div>
-                <div>Status</div>
-                <div>Actions</div>
-              </div>
-
-              {/* Table rows */}
-              <div className="divide-y divide-border/50">
-                {taxRules.map((rule) => (
-                  <div
-                    key={rule._id}
-                    className="grid grid-cols-[2fr_1fr_1fr_1fr_1fr_auto] gap-4 px-4 py-4 items-center hover:bg-muted/20 transition-colors"
-                  >
-                    {/* Name & Code */}
-                    <div>
-                      <div className="font-medium text-sm text-foreground flex items-center gap-2">
-                        <ShieldCheck className="h-4 w-4 text-primary shrink-0" />
-                        {rule.name}
-                      </div>
-                      <div className="text-xs font-mono text-muted-foreground mt-0.5">{rule.code}</div>
-                      <div className="text-xs text-muted-foreground mt-0.5">
-                        {rule.isInclusive && <span className="mr-2 text-blue-400">Inclusive</span>}
-                        {rule.isCompound && <span className="text-purple-400">Compound</span>}
-                      </div>
-                    </div>
-
-                    {/* Type */}
-                    <div>
-                      <span className="text-xs px-2 py-1 rounded bg-secondary text-secondary-foreground font-medium">
-                        {TAX_TYPE_LABELS[rule.taxType] ?? rule.taxType}
-                      </span>
-                    </div>
-
-                    {/* Rate */}
-                    <div className="font-mono font-semibold text-foreground">
-                      {parseFloat(rule.rate).toFixed(2)}%
-                    </div>
-
-                    {/* Region */}
-                    <div className="text-sm text-muted-foreground">
-                      <div>{rule.country}{rule.state ? ` / ${rule.state}` : ''}</div>
-                      {rule.effectiveUntil && (
-                        <div className="text-xs text-amber-400">Exp: {formatDate(rule.effectiveUntil)}</div>
-                      )}
-                    </div>
-
-                    {/* Status Badge */}
-                    <div>
-                      <Badge className={`text-xs border ${STATUS_COLORS[rule.status] || ''} capitalize`}>
-                        {rule.status}
-                      </Badge>
-                    </div>
-
-                    {/* Actions */}
-                    <div className="flex items-center gap-1">
-                      <Button
-                        id={`edit-tax-${rule._id}`}
-                        variant="ghost" size="icon" className="h-8 w-8"
-                        onClick={() => openEdit(rule)}
-                      >
-                        <Edit className="h-4 w-4" />
-                      </Button>
-                      <Button
-                        id={`toggle-tax-${rule._id}`}
-                        variant="ghost" size="icon" className="h-8 w-8"
-                        disabled={togglingId === rule._id}
-                        onClick={() => handleToggleStatus(rule)}
-                        title={rule.status === 'active' ? 'Deactivate' : 'Activate'}
-                      >
-                        {togglingId === rule._id
-                          ? <Loader2 className="h-4 w-4 animate-spin" />
-                          : rule.status === 'active'
-                            ? <ToggleRight className="h-4 w-4 text-emerald-400" />
-                            : <ToggleLeft className="h-4 w-4 text-muted-foreground" />
-                        }
-                      </Button>
-                    </div>
-                  </div>
-                ))}
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm min-w-[700px]">
+                  <thead className="border-b border-border/60 bg-muted/30 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                    <tr>
+                      <th className="px-4 py-3.5">Tax Rule</th>
+                      <th className="px-4 py-3.5">Type</th>
+                      <th className="px-4 py-3.5">Rate</th>
+                      <th className="px-4 py-3.5">Region & Validity</th>
+                      <th className="px-4 py-3.5">Status</th>
+                      <th className="px-4 py-3.5 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/50">
+                    {taxRules.map((rule) => (
+                      <tr key={rule._id} className="hover:bg-muted/20 transition-colors">
+                        <td className="px-4 py-4">
+                          <div className="font-medium text-sm text-foreground flex items-center gap-2">
+                            <ShieldCheck className="h-4 w-4 text-primary shrink-0" />
+                            {rule.name}
+                          </div>
+                          <div className="text-xs font-mono text-muted-foreground mt-0.5">{rule.code}</div>
+                          {(rule.isInclusive || rule.isCompound) && (
+                            <div className="text-xs text-muted-foreground mt-0.5">
+                              {rule.isInclusive && <span className="mr-2 text-blue-400">Inclusive</span>}
+                              {rule.isCompound && <span className="text-purple-400">Compound</span>}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-4 py-4">
+                          <span className="text-xs px-2 py-1 rounded bg-secondary text-secondary-foreground font-medium">
+                            {TAX_TYPE_LABELS[rule.taxType] ?? rule.taxType}
+                          </span>
+                        </td>
+                        <td className="px-4 py-4 font-mono font-semibold text-foreground">
+                          {parseFloat(String(rule.rate)).toFixed(2)}%
+                        </td>
+                        <td className="px-4 py-4 text-sm text-muted-foreground">
+                          <div>
+                            {rule.country}
+                            {rule.state ? ` / ${rule.state}` : ''}
+                            {rule.postalCode ? ` (${rule.postalCode})` : ''}
+                          </div>
+                          {rule.effectiveUntil && (
+                            <div className="text-xs text-amber-400">Exp: {formatDate(rule.effectiveUntil)}</div>
+                          )}
+                        </td>
+                        <td className="px-4 py-4">
+                          <StatusBadge status={rule.status} size="sm" />
+                        </td>
+                        <td className="px-4 py-4 text-right">
+                          <div className="inline-flex items-center gap-1">
+                            <Button
+                              id={`edit-tax-${rule._id}`}
+                              variant="ghost" size="icon" className="h-8 w-8"
+                              title="Edit tax rule"
+                              onClick={() => openEdit(rule)}
+                            >
+                              <Edit className="h-4 w-4" />
+                            </Button>
+                            <Button
+                              id={`toggle-tax-${rule._id}`}
+                              variant="ghost" size="icon" className="h-8 w-8"
+                              disabled={togglingId === rule._id}
+                              onClick={() => handleToggleClick(rule)}
+                              title={rule.status === 'active' ? 'Deactivate' : 'Activate'}
+                            >
+                              {togglingId === rule._id
+                                ? <Loader2 className="h-4 w-4 animate-spin" />
+                                : rule.status === 'active'
+                                  ? <ToggleRight className="h-4 w-4 text-emerald-400" />
+                                  : <ToggleLeft className="h-4 w-4 text-muted-foreground" />
+                              }
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             </div>
           )}
 
           {/* Pagination */}
-          {!loading && totalPages > 1 && (
-            <div className="flex items-center justify-between mt-6 pt-4 border-t border-border">
-              <span className="text-sm text-muted-foreground">Page {page} of {totalPages}</span>
+          {!loading && total > 0 && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mt-6 pt-4 border-t border-border">
+              <span className="text-sm text-muted-foreground">
+                Showing page <strong className="text-foreground">{page}</strong> of{' '}
+                <strong className="text-foreground">{totalPages}</strong> ({total} total)
+              </span>
               <div className="flex gap-2">
-                <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage(p => p - 1)}>Previous</Button>
-                <Button variant="outline" size="sm" disabled={page >= totalPages} onClick={() => setPage(p => p + 1)}>Next</Button>
+                <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>Previous</Button>
+                <Button variant="outline" size="sm" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>Next</Button>
               </div>
             </div>
           )}
         </CardContent>
       </Card>
+
+      {/* Deactivate Confirmation Dialog */}
+      <ConfirmationDialog
+        open={Boolean(confirmToggleRule)}
+        onOpenChange={(open) => { if (!open) setConfirmToggleRule(null); }}
+        title="Deactivate Tax Rule"
+        description={`Deactivate "${confirmToggleRule?.name}"? It will no longer be applied to new calculations until reactivated.`}
+        confirmLabel="Deactivate"
+        onConfirm={() => { if (confirmToggleRule) return executeToggleStatus(confirmToggleRule); }}
+        isLoading={Boolean(togglingId)}
+        variant="warning"
+      />
 
       {/* ─── Create/Edit Dialog ──────────────────────────────────────────────── */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
@@ -442,7 +487,7 @@ export const AdminTaxes: React.FC = () => {
               <Input
                 id="tax-name"
                 value={form.name}
-                onChange={(e) => setForm(f => ({ ...f, name: e.target.value }))}
+                onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
                 placeholder="e.g. India GST 18%"
                 className={formErrors.name ? 'border-destructive' : ''}
               />
@@ -454,7 +499,7 @@ export const AdminTaxes: React.FC = () => {
               <Input
                 id="tax-code"
                 value={form.code}
-                onChange={(e) => setForm(f => ({ ...f, code: e.target.value.toUpperCase() }))}
+                onChange={(e) => setForm((f) => ({ ...f, code: e.target.value.toUpperCase() }))}
                 placeholder="e.g. IN-GST-18"
                 className={`font-mono ${formErrors.code ? 'border-destructive' : ''}`}
               />
@@ -463,7 +508,7 @@ export const AdminTaxes: React.FC = () => {
 
             <div className="space-y-1.5">
               <Label>Tax Type *</Label>
-              <Select value={form.taxType} onValueChange={(v: any) => setForm(f => ({ ...f, taxType: v }))}>
+              <Select value={form.taxType} onValueChange={(v: any) => setForm((f) => ({ ...f, taxType: v }))}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
@@ -482,7 +527,7 @@ export const AdminTaxes: React.FC = () => {
                 id="tax-rate"
                 type="number" min="0" max="100" step="0.01"
                 value={form.rate}
-                onChange={(e) => setForm(f => ({ ...f, rate: parseFloat(e.target.value) || 0 }))}
+                onChange={(e) => setForm((f) => ({ ...f, rate: e.target.value }))}
                 className={`font-mono ${formErrors.rate ? 'border-destructive' : ''}`}
               />
               {formErrors.rate && <p className="text-xs text-destructive">{formErrors.rate}</p>}
@@ -493,7 +538,7 @@ export const AdminTaxes: React.FC = () => {
               <Input
                 id="tax-country"
                 value={form.country}
-                onChange={(e) => setForm(f => ({ ...f, country: e.target.value.toUpperCase() }))}
+                onChange={(e) => setForm((f) => ({ ...f, country: e.target.value.toUpperCase() }))}
                 placeholder="e.g. IN"
                 maxLength={2}
                 className={`uppercase font-mono ${formErrors.country ? 'border-destructive' : ''}`}
@@ -505,36 +550,26 @@ export const AdminTaxes: React.FC = () => {
               <Label htmlFor="tax-state">State / Region</Label>
               <Input
                 id="tax-state"
-                value={form.state ?? ''}
-                onChange={(e) => setForm(f => ({ ...f, state: e.target.value.toUpperCase() }))}
+                value={form.state}
+                onChange={(e) => setForm((f) => ({ ...f, state: e.target.value.toUpperCase() }))}
                 placeholder="e.g. KA (optional)"
                 className="uppercase font-mono"
               />
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="tax-from">Effective From</Label>
+              <Label htmlFor="tax-postal">Postal Code</Label>
               <Input
-                id="tax-from"
-                type="date"
-                value={form.effectiveFrom ? String(form.effectiveFrom).slice(0, 10) : ''}
-                onChange={(e) => setForm(f => ({ ...f, effectiveFrom: e.target.value }))}
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="tax-until">Effective Until</Label>
-              <Input
-                id="tax-until"
-                type="date"
-                value={form.effectiveUntil ? String(form.effectiveUntil).slice(0, 10) : ''}
-                onChange={(e) => setForm(f => ({ ...f, effectiveUntil: e.target.value || null }))}
+                id="tax-postal"
+                value={form.postalCode}
+                onChange={(e) => setForm((f) => ({ ...f, postalCode: e.target.value }))}
+                placeholder="Optional"
               />
             </div>
 
             <div className="space-y-1.5">
               <Label>Status</Label>
-              <Select value={form.status ?? 'active'} onValueChange={(v: any) => setForm(f => ({ ...f, status: v }))}>
+              <Select value={form.status} onValueChange={(v: any) => setForm((f) => ({ ...f, status: v }))}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
@@ -546,6 +581,29 @@ export const AdminTaxes: React.FC = () => {
               </Select>
             </div>
 
+            <div className="space-y-1.5">
+              <Label htmlFor="tax-from">Effective From</Label>
+              <Input
+                id="tax-from"
+                type="date"
+                value={form.effectiveFrom}
+                onChange={(e) => setForm((f) => ({ ...f, effectiveFrom: e.target.value }))}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="tax-until">Effective Until</Label>
+              <Input
+                id="tax-until"
+                type="date"
+                value={form.effectiveUntil}
+                min={form.effectiveFrom}
+                onChange={(e) => setForm((f) => ({ ...f, effectiveUntil: e.target.value }))}
+                className={formErrors.effectiveUntil ? 'border-destructive' : ''}
+              />
+              {formErrors.effectiveUntil && <p className="text-xs text-destructive">{formErrors.effectiveUntil}</p>}
+            </div>
+
             <div className="space-y-3 sm:col-span-2 border border-border/60 rounded-lg p-3">
               <div className="flex items-center justify-between">
                 <div>
@@ -555,7 +613,7 @@ export const AdminTaxes: React.FC = () => {
                 <Switch
                   id="is-inclusive"
                   checked={form.isInclusive}
-                  onCheckedChange={(v) => setForm(f => ({ ...f, isInclusive: v }))}
+                  onCheckedChange={(v) => setForm((f) => ({ ...f, isInclusive: v }))}
                 />
               </div>
               <div className="flex items-center justify-between">
@@ -566,15 +624,15 @@ export const AdminTaxes: React.FC = () => {
                 <Switch
                   id="is-compound"
                   checked={form.isCompound}
-                  onCheckedChange={(v) => setForm(f => ({ ...f, isCompound: v }))}
+                  onCheckedChange={(v) => setForm((f) => ({ ...f, isCompound: v }))}
                 />
               </div>
             </div>
           </div>
 
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setDialogOpen(false)}>Cancel</Button>
-            <Button id="save-tax-rule-btn" onClick={handleSave} disabled={saving}>
+            <Button type="button" variant="ghost" onClick={() => setDialogOpen(false)}>Cancel</Button>
+            <Button id="save-tax-rule-btn" type="button" onClick={handleSave} disabled={saving}>
               {saving ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Save className="h-4 w-4 mr-2" />}
               {editingRule ? 'Save Changes' : 'Create Tax Rule'}
             </Button>
@@ -582,7 +640,7 @@ export const AdminTaxes: React.FC = () => {
         </DialogContent>
       </Dialog>
 
-      {/* ─── Tax Calculator Dialog ───────────────────────────────────────────── */}
+      {/* ─── Tax Calculator Dialog (Backend Calculation) ─────────────────────── */}
       <Dialog open={calcOpen} onOpenChange={setCalcOpen}>
         <DialogContent className="max-w-md">
           <DialogHeader>
@@ -601,12 +659,12 @@ export const AdminTaxes: React.FC = () => {
               <Label>Tax Rule</Label>
               <Select value={calcRuleId} onValueChange={setCalcRuleId}>
                 <SelectTrigger id="calc-rule-select">
-                  <SelectValue placeholder="Select a tax rule..." />
+                  <SelectValue placeholder="Select an active tax rule..." />
                 </SelectTrigger>
                 <SelectContent>
-                  {taxRules.filter(t => t.status === 'active').map(r => (
+                  {taxRules.filter((t) => t.status === 'active').map((r) => (
                     <SelectItem key={r._id} value={r._id}>
-                      {r.name} ({parseFloat(r.rate).toFixed(2)}%)
+                      {r.name} ({parseFloat(String(r.rate)).toFixed(2)}%)
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -642,12 +700,13 @@ export const AdminTaxes: React.FC = () => {
 
             <Button
               id="calc-submit-btn"
+              type="button"
               className="w-full"
               onClick={handleCalculate}
               disabled={calcLoading}
             >
               {calcLoading ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Calculator className="h-4 w-4 mr-2" />}
-              Calculate
+              Calculate on Server
             </Button>
 
             {calcResult && (
@@ -676,7 +735,7 @@ export const AdminTaxes: React.FC = () => {
           </div>
 
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setCalcOpen(false)}>Close</Button>
+            <Button type="button" variant="ghost" onClick={() => setCalcOpen(false)}>Close</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

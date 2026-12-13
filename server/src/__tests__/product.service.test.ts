@@ -222,4 +222,59 @@ describe('ProductService — Variant CRUD', () => {
     const remaining = await ProductVariant.find({ product: product._id });
     expect(remaining).toHaveLength(0);
   });
+
+  it('recreates variant without SKU collision after deletion', async () => {
+    const product = await ProductService.create(baseProductInput());
+    const v1 = await ProductService.createVariant(product._id.toString(), { name: 'Brand', value: 'Odoo', priceAdjustment: 100, status: 'active' });
+    await ProductService.createVariant(product._id.toString(), { name: 'Brand', value: 'SAP', priceAdjustment: 200, status: 'active' });
+    await ProductService.deleteVariant(product._id.toString(), v1._id.toString());
+
+    const v3 = await ProductService.createVariant(product._id.toString(), { name: 'Brand', value: 'Odoo', priceAdjustment: 150, status: 'active' });
+    expect(v3).toBeDefined();
+    expect(parseFloat(v3.price.toString())).toBe(1150);
+  });
+});
+
+describe('ProductService — Invalid Prices, Recalculation & Effective Price', () => {
+  it('rejects negative salesPrice on create and update', async () => {
+    await expect(ProductService.create(baseProductInput({ salesPrice: -10 }))).rejects.toThrow('negative');
+    const product = await ProductService.create(baseProductInput({ salesPrice: 500 }));
+    await expect(ProductService.update(product._id.toString(), { salesPrice: -1 })).rejects.toThrow('negative');
+  });
+
+  it('rejects negative costPrice on create and update', async () => {
+    await expect(ProductService.create(baseProductInput({ costPrice: -5 }))).rejects.toThrow('negative');
+    const product = await ProductService.create(baseProductInput({ costPrice: 100 }));
+    await expect(ProductService.update(product._id.toString(), { costPrice: -20 })).rejects.toThrow('negative');
+  });
+
+  it('recalculates variant prices when product salesPrice changes', async () => {
+    const product = await ProductService.create(baseProductInput({ salesPrice: 1000 }));
+    const variant = await ProductService.createVariant(product._id.toString(), {
+      name: 'Brand',
+      value: 'Odoo',
+      priceAdjustment: 560,
+      status: 'active',
+    });
+
+    await ProductService.update(product._id.toString(), { salesPrice: 1200 });
+    const updatedVariant = await ProductVariant.findById(variant._id);
+    expect(parseFloat(updatedVariant!.price.toString())).toBe(1760);
+  });
+
+  it('resolves effective price with and without variant', async () => {
+    const product = await ProductService.create(baseProductInput({ salesPrice: 1000 }));
+    const variant = await ProductService.createVariant(product._id.toString(), {
+      name: 'Brand',
+      value: 'Odoo',
+      priceAdjustment: 560,
+      status: 'active',
+    });
+
+    const baseRes = await ProductService.getEffectivePrice(product._id.toString());
+    expect(baseRes.finalPrice).toBe('1000.00');
+
+    const varRes = await ProductService.getEffectivePrice(product._id.toString(), variant._id.toString());
+    expect(varRes.finalPrice).toBe('1560.00');
+  });
 });

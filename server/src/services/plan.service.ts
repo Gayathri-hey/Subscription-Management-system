@@ -2,21 +2,75 @@ import mongoose from 'mongoose';
 import { Plan } from '../models/plan.model';
 import { PlanProduct } from '../models/planProduct.model';
 import { Product } from '../models/product.model';
+import { ProductVariant } from '../models/productVariant.model';
+import { TaxRule } from '../models/taxRule.model';
+import { Subscription } from '../models/subscription.model';
 import { Money } from '../utils/money';
 import { NotFoundError, ConflictError, BadRequestError } from '../middleware/errorHandler';
 import type { CreatePlanInput, UpdatePlanInput, PlanQueryInput } from '../validators/plan.validator';
 
+const VALID_BILLING_INTERVALS = ['daily', 'weekly', 'monthly', 'yearly'] as const;
+
 export class PlanService {
+  /** Normalize and validate billing interval */
+  private static _normalizeBillingInterval(interval: string): 'daily' | 'weekly' | 'monthly' | 'yearly' {
+    const normalized = interval.trim().toLowerCase();
+    if (!VALID_BILLING_INTERVALS.includes(normalized as any)) {
+      throw new BadRequestError('Billing interval must be DAILY, WEEKLY, MONTHLY, or YEARLY');
+    }
+    return normalized as 'daily' | 'weekly' | 'monthly' | 'yearly';
+  }
+
+  /** Validate date range, pricing, and quantities */
+  private static _validatePlanFields(params: {
+    startDate?: Date | null;
+    endDate?: Date | null;
+    billingPrice?: number;
+    setupFee?: number;
+    minimumQuantity?: number;
+    trialPeriodDays?: number;
+  }): void {
+    if (params.billingPrice !== undefined && Money.from(params.billingPrice).isNegative()) {
+      throw new BadRequestError('Billing price cannot be negative');
+    }
+    if (params.setupFee !== undefined && Money.from(params.setupFee).isNegative()) {
+      throw new BadRequestError('Setup fee cannot be negative');
+    }
+    if (params.minimumQuantity !== undefined && (!Number.isInteger(params.minimumQuantity) || params.minimumQuantity < 1)) {
+      throw new BadRequestError('Minimum quantity must be an integer of at least 1');
+    }
+    if (params.trialPeriodDays !== undefined && (!Number.isInteger(params.trialPeriodDays) || params.trialPeriodDays < 0)) {
+      throw new BadRequestError('Trial period days cannot be negative');
+    }
+    if (params.startDate && params.endDate && new Date(params.endDate) < new Date(params.startDate)) {
+      throw new BadRequestError('End date must be on or after start date');
+    }
+  }
 
   /** List plans with pagination, search and filters */
-  static async list(query: PlanQueryInput) {
-    const { page, limit, search, status, billingInterval, isPublic, sortBy, sortOrder } = query;
+  static async list(query: PlanQueryInput): Promise<{
+    plans: any[];
+    total: number;
+    page: number;
+    limit: number;
+    totalPages: number;
+  }> {
+    const { page, limit, search, status, billingInterval, isPublic, onlyAvailable, sortBy, sortOrder } = query;
     const skip = (page - 1) * limit;
 
     const filter: Record<string, any> = {};
     if (status) filter.status = status;
-    if (billingInterval) filter.billingCycle = billingInterval;
+    if (billingInterval) filter.billingCycle = PlanService._normalizeBillingInterval(billingInterval);
     if (isPublic !== undefined) filter.isPublic = isPublic;
+    if (onlyAvailable) {
+      const now = new Date();
+      filter.status = 'active';
+      filter.startDate = { $lte: now };
+      filter.$and = [
+        ...(filter.$and || []),
+        { $or: [{ endDate: null }, { endDate: { $exists: false } }, { endDate: { $gte: now } }] },
+      ];
+    }
     if (search) {
       filter.$or = [
         { name: new RegExp(search, 'i') },
@@ -52,16 +106,18 @@ export class PlanService {
       ppMap[key].push(pp);
     });
 
-    const enriched = plans.map((p: any) => ({
-      ...p,
-      products: ppMap[p._id.toString()] ?? [],
-    }));
+    const enriched = plans.map((p: any) =>
+      Money.transformDecimal128({
+        ...p,
+        products: ppMap[p._id.toString()] ?? [],
+      })
+    );
 
     return { plans: enriched, total, page, limit, totalPages: Math.ceil(total / limit) };
   }
 
   /** Get single plan */
-  static async getById(id: string) {
+  static async getById(id: string): Promise<any> {
     if (!mongoose.Types.ObjectId.isValid(id)) throw new BadRequestError('Invalid plan ID');
     const plan = await Plan.findById(id)
       .populate('taxRule', 'name code rate taxType')
@@ -71,13 +127,32 @@ export class PlanService {
     const planProducts = await PlanProduct.find({ plan: id })
       .populate('product', 'name code salesPrice type category status')
       .populate('variant', 'name value price priceAdjustment')
+      .sort({ sortOrder: 1 })
       .lean();
 
-    return { ...plan, products: planProducts };
+    return Money.transformDecimal128({ ...plan, products: planProducts });
   }
 
   /** Create a plan */
-  static async create(input: CreatePlanInput) {
+  static async create(input: CreatePlanInput): Promise<any> {
+    const billingCycle = PlanService._normalizeBillingInterval(input.billingInterval);
+    PlanService._validatePlanFields({
+      startDate: input.startDate,
+      endDate: input.endDate,
+      billingPrice: input.billingPrice,
+      setupFee: input.setupFee,
+      minimumQuantity: input.minimumQuantity,
+      trialPeriodDays: input.trialPeriodDays,
+    });
+
+    if (input.taxRule) {
+      if (!mongoose.Types.ObjectId.isValid(input.taxRule)) {
+        throw new BadRequestError('Invalid tax rule ID');
+      }
+      const taxExists = await TaxRule.exists({ _id: input.taxRule });
+      if (!taxExists) throw new NotFoundError('Referenced tax rule not found');
+    }
+
     const existing = await Plan.findOne({ code: input.code.toUpperCase() });
     if (existing) throw new ConflictError(`A plan with code "${input.code}" already exists`);
 
@@ -85,21 +160,21 @@ export class PlanService {
       name: input.name,
       code: input.code.toUpperCase(),
       description: input.description,
-      billingCycle: input.billingInterval,
+      billingCycle,
       billingInterval: 1,
       basePrice: Money.toDecimal128(input.billingPrice),
-      currency: input.currency,
-      trialPeriodDays: input.trialPeriodDays,
-      setupFee: Money.toDecimal128(input.setupFee),
-      status: input.status,
-      isPublic: input.isPublic,
+      currency: input.currency ?? 'USD',
+      trialPeriodDays: input.trialPeriodDays ?? 0,
+      setupFee: Money.toDecimal128(input.setupFee ?? 0),
+      status: input.status ?? 'active',
+      isPublic: input.isPublic ?? true,
       startDate: input.startDate,
       endDate: input.endDate ?? null,
-      minimumQuantity: input.minimumQuantity,
-      autoClose: input.autoClose,
-      allowEarlyClosure: input.allowEarlyClosure,
-      allowPause: input.allowPause,
-      allowRenewal: input.allowRenewal,
+      minimumQuantity: input.minimumQuantity ?? 1,
+      autoClose: input.autoClose ?? true,
+      allowEarlyClosure: input.allowEarlyClosure ?? false,
+      allowPause: input.allowPause ?? false,
+      allowRenewal: input.allowRenewal ?? true,
       metadata: {},
     };
 
@@ -116,12 +191,32 @@ export class PlanService {
   }
 
   /** Update a plan */
-  static async update(id: string, input: UpdatePlanInput) {
+  static async update(id: string, input: UpdatePlanInput): Promise<any> {
     if (!mongoose.Types.ObjectId.isValid(id)) throw new BadRequestError('Invalid plan ID');
     const plan = await Plan.findById(id);
     if (!plan) throw new NotFoundError('Plan not found');
 
-    if (input.code && input.code !== plan.code) {
+    const effectiveStartDate = input.startDate ?? plan.startDate;
+    const effectiveEndDate = input.endDate !== undefined ? input.endDate : plan.endDate;
+
+    PlanService._validatePlanFields({
+      startDate: effectiveStartDate,
+      endDate: effectiveEndDate,
+      billingPrice: input.billingPrice,
+      setupFee: input.setupFee,
+      minimumQuantity: input.minimumQuantity,
+      trialPeriodDays: input.trialPeriodDays,
+    });
+
+    if (input.taxRule) {
+      if (!mongoose.Types.ObjectId.isValid(input.taxRule)) {
+        throw new BadRequestError('Invalid tax rule ID');
+      }
+      const taxExists = await TaxRule.exists({ _id: input.taxRule });
+      if (!taxExists) throw new NotFoundError('Referenced tax rule not found');
+    }
+
+    if (input.code && input.code.toUpperCase() !== plan.code) {
       const conflict = await Plan.findOne({ code: input.code.toUpperCase(), _id: { $ne: id } });
       if (conflict) throw new ConflictError(`A plan with code "${input.code}" already exists`);
     }
@@ -129,15 +224,26 @@ export class PlanService {
     const updateData: Record<string, any> = { ...input };
     if (input.billingPrice !== undefined) updateData.basePrice = Money.toDecimal128(input.billingPrice);
     if (input.setupFee !== undefined) updateData.setupFee = Money.toDecimal128(input.setupFee);
-    if (input.billingInterval !== undefined) updateData.billingCycle = input.billingInterval;
+    if (input.billingInterval !== undefined) {
+      updateData.billingCycle = PlanService._normalizeBillingInterval(input.billingInterval);
+    }
     if (input.code) updateData.code = input.code.toUpperCase();
 
-    // Remove frontend-only keys that don't map to model fields
+    // Remove input-only keys that don't map directly to model fields
     delete updateData.billingPrice;
     delete updateData.billingInterval;
     delete updateData.products;
 
-    await Plan.findByIdAndUpdate(id, { $set: updateData }, { new: true, runValidators: true });
+    const unsetData: Record<string, 1> = {};
+    if (input.taxRule === null) {
+      delete updateData.taxRule;
+      unsetData.taxRule = 1;
+    }
+
+    const updateQuery: Record<string, any> = { $set: updateData };
+    if (Object.keys(unsetData).length > 0) updateQuery.$unset = unsetData;
+
+    await Plan.findByIdAndUpdate(id, updateQuery, { new: true, runValidators: true });
 
     if (input.products !== undefined) {
       await PlanService._syncPlanProducts(id, input.products);
@@ -147,7 +253,7 @@ export class PlanService {
   }
 
   /** Archive a plan */
-  static async archive(id: string) {
+  static async archive(id: string): Promise<any> {
     if (!mongoose.Types.ObjectId.isValid(id)) throw new BadRequestError('Invalid plan ID');
     const plan = await Plan.findByIdAndUpdate(id, { $set: { status: 'archived' } }, { new: true });
     if (!plan) throw new NotFoundError('Plan not found');
@@ -155,18 +261,32 @@ export class PlanService {
   }
 
   /** Delete a plan */
-  static async delete(id: string) {
+  static async delete(id: string): Promise<boolean> {
     if (!mongoose.Types.ObjectId.isValid(id)) throw new BadRequestError('Invalid plan ID');
     const plan = await Plan.findById(id);
     if (!plan) throw new NotFoundError('Plan not found');
+
+    const activeSub = await Subscription.exists({
+      plan: id,
+      status: { $in: ['trialing', 'active', 'paused', 'past_due'] },
+    });
+    if (activeSub) {
+      throw new ConflictError('Cannot delete plan referenced by active subscriptions. Archive it instead.');
+    }
 
     await PlanProduct.deleteMany({ plan: id });
     await Plan.findByIdAndDelete(id);
     return true;
   }
 
-  /** Check if a plan is available for new subscriptions */
-  static async isAvailable(id: string): Promise<{ available: boolean; reason?: string }> {
+  /**
+   * Check if a plan is available for new subscriptions (and optionally meets minimum quantity).
+   * Prevents inactive, upcoming, or expired plans from being selected.
+   */
+  static async isAvailable(
+    id: string,
+    requestedQuantity?: number
+  ): Promise<{ available: boolean; reason?: string; minimumQuantity?: number }> {
     if (!mongoose.Types.ObjectId.isValid(id)) return { available: false, reason: 'Invalid plan ID' };
     const plan = await Plan.findById(id).lean();
     if (!plan) return { available: false, reason: 'Plan not found' };
@@ -183,37 +303,83 @@ export class PlanService {
       return { available: false, reason: 'Plan has expired' };
     }
 
-    return { available: true };
+    const minQty = (plan as any).minimumQuantity ?? 1;
+    if (requestedQuantity !== undefined && requestedQuantity < minQty) {
+      return {
+        available: false,
+        reason: `Requested quantity (${requestedQuantity}) is below plan minimum quantity (${minQty})`,
+        minimumQuantity: minQty,
+      };
+    }
+
+    return { available: true, minimumQuantity: minQty };
+  }
+
+  /**
+   * Reusable guard for subscription & quotation modules.
+   * Throws BadRequestError / NotFoundError if plan cannot be selected or quantity < minimumQuantity.
+   */
+  static async assertAvailableForSubscription(id: string, requestedQuantity?: number): Promise<any> {
+    if (!mongoose.Types.ObjectId.isValid(id)) throw new BadRequestError('Invalid plan ID');
+    const plan = await PlanService.getById(id);
+    const check = await PlanService.isAvailable(id, requestedQuantity);
+    if (!check.available) {
+      throw new BadRequestError(check.reason || 'Plan is not available for new subscriptions');
+    }
+    return plan;
   }
 
   // ─── Private Helpers ─────────────────────────────────────────────────────────
 
-  private static async _syncPlanProducts(planId: string, products: CreatePlanInput['products']) {
+  private static async _syncPlanProducts(planId: string, products: CreatePlanInput['products']): Promise<void> {
+    if (!products || products.length === 0) {
+      await PlanProduct.deleteMany({ plan: planId });
+      return;
+    }
+
     // Validate product IDs
-    const productIds = products!.map((p) => p.product);
+    const productIds = products.map((p) => p.product);
+    for (const pid of productIds) {
+      if (!mongoose.Types.ObjectId.isValid(pid)) {
+        throw new BadRequestError(`Invalid product ID "${pid}"`);
+      }
+    }
     const validProducts = await Product.find({ _id: { $in: productIds } }).select('_id').lean();
     const validSet = new Set(validProducts.map((p: any) => p._id.toString()));
 
-    for (const pp of products!) {
+    for (const pp of products) {
       if (!validSet.has(pp.product)) {
         throw new BadRequestError(`Product "${pp.product}" not found`);
+      }
+      if (!Number.isInteger(pp.quantity) || pp.quantity < 1) {
+        throw new BadRequestError('Attached product quantity must be at least 1');
+      }
+      if (pp.unitPriceOverride !== undefined && Money.from(pp.unitPriceOverride).isNegative()) {
+        throw new BadRequestError('Attached product unit price override cannot be negative');
+      }
+      if (pp.variant) {
+        if (!mongoose.Types.ObjectId.isValid(pp.variant)) {
+          throw new BadRequestError(`Invalid variant ID "${pp.variant}"`);
+        }
+        const variantExists = await ProductVariant.exists({ _id: pp.variant, product: pp.product });
+        if (!variantExists) {
+          throw new BadRequestError(`Variant "${pp.variant}" not found for product "${pp.product}"`);
+        }
       }
     }
 
     // Replace all plan_products
     await PlanProduct.deleteMany({ plan: planId });
-    if (products!.length > 0) {
-      const docs = products!.map((pp) => ({
-        plan: planId,
-        product: pp.product,
-        variant: pp.variant,
-        quantity: pp.quantity,
-        unitPriceOverride: pp.unitPriceOverride !== undefined ? Money.toDecimal128(pp.unitPriceOverride) : undefined,
-        isOptional: pp.isOptional,
-        pricingType: pp.pricingType,
-        sortOrder: pp.sortOrder,
-      }));
-      await PlanProduct.insertMany(docs);
-    }
+    const docs = products.map((pp) => ({
+      plan: planId,
+      product: pp.product,
+      variant: pp.variant || undefined,
+      quantity: pp.quantity,
+      unitPriceOverride: pp.unitPriceOverride !== undefined ? Money.toDecimal128(pp.unitPriceOverride) : undefined,
+      isOptional: pp.isOptional,
+      pricingType: pp.pricingType,
+      sortOrder: pp.sortOrder,
+    }));
+    await PlanProduct.insertMany(docs);
   }
 }

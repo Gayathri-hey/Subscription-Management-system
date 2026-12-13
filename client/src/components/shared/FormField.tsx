@@ -2,7 +2,7 @@ import * as React from 'react';
 import { AlertCircle } from 'lucide-react';
 import { Label } from '@/components/ui/label';
 import { Input, type InputProps } from '@/components/ui/input';
-import { Select, type SelectProps } from '@/components/ui/select';
+import { NativeSelect, type SelectProps } from '@/components/ui/select';
 import { Textarea, type TextareaProps } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 
@@ -77,7 +77,7 @@ export const FormField: React.FC<FormFieldProps> = (props) => {
       )}
 
       {props.type === 'select' ? (
-        <Select
+        <NativeSelect
           id={fieldId}
           name={name}
           error={isError}
@@ -89,7 +89,7 @@ export const FormField: React.FC<FormFieldProps> = (props) => {
           {...props.selectProps}
         >
           {props.children}
-        </Select>
+        </NativeSelect>
       ) : props.type === 'textarea' ? (
         <Textarea
           id={fieldId}

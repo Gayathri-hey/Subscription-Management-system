@@ -253,16 +253,28 @@ export class Money {
   }
 
   /**
-   * Helper to recursively transform Decimal128 fields to strings in toJSON transforms.
+   * Helper to recursively transform Decimal128 fields to strings in toJSON transforms and .lean() results.
    */
-  public static transformDecimal128(ret: Record<string, any>): Record<string, any> {
+  public static transformDecimal128<T = Record<string, any>>(ret: T): T {
     if (!ret || typeof ret !== 'object') return ret;
-    for (const key of Object.keys(ret)) {
-      const val = ret[key];
+    if (Array.isArray(ret)) {
+      return ret.map((item) => {
+        if (item && typeof item === 'object' && (item._bsontype === 'Decimal128' || item instanceof mongoose.Types.Decimal128)) {
+          return item.toString();
+        }
+        return Money.transformDecimal128(item);
+      }) as unknown as T;
+    }
+
+    const record = ret as Record<string, any>;
+    for (const key of Object.keys(record)) {
+      const val = record[key];
       if (val && typeof val === 'object') {
-        if (val._bsontype === 'Decimal128') {
-          ret[key] = val.toString();
-        } else if (!Array.isArray(val) && !(val instanceof Date)) {
+        if (val._bsontype === 'Decimal128' || val instanceof mongoose.Types.Decimal128) {
+          record[key] = val.toString();
+        } else if (Array.isArray(val)) {
+          record[key] = Money.transformDecimal128(val);
+        } else if (!(val instanceof Date) && !(val instanceof mongoose.Types.ObjectId)) {
           Money.transformDecimal128(val);
         }
       }

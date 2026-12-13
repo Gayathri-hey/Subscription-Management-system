@@ -1,21 +1,32 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Save, Loader2, Plus, Trash2, Package } from 'lucide-react';
+import { ArrowLeft, Save, Loader2, Plus, Trash2, Edit, Package } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
-import { Badge } from '@/components/ui/badge';
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select';
 import {
   Tabs, TabsContent, TabsList, TabsTrigger,
 } from '@/components/ui/tabs';
-import { productsApi, type Product, type ProductVariant } from '@/services/products.api';
+import { ConfirmationDialog } from '@/components/shared/ConfirmationDialog';
+import { StatusBadge } from '@/components/shared/StatusBadge';
+import { productsApi, type ProductVariant } from '@/services/products.api';
+import { taxesApi, type TaxRule } from '@/services/taxes.api';
 import { formatCurrency } from '@/lib/utils';
+
+/** Exact decimal addition in cents for UI preview without IEEE-754 drift */
+function addDecimalPreview(baseStr: string, adjStr: string): number {
+  const toCents = (val: string) => {
+    const num = Number(val);
+    return Number.isFinite(num) ? Math.round(num * 100) : 0;
+  };
+  return (toCents(baseStr) + toCents(adjStr)) / 100;
+}
 
 interface ProductFormData {
   name: string;
@@ -28,6 +39,7 @@ interface ProductFormData {
   notes: string;
   status: 'draft' | 'active' | 'archived';
   isRecurring: boolean;
+  taxRule: string;
 }
 
 const DEFAULT_FORM: ProductFormData = {
@@ -41,6 +53,7 @@ const DEFAULT_FORM: ProductFormData = {
   notes: '',
   status: 'active',
   isRecurring: true,
+  taxRule: '',
 };
 
 interface VariantFormData {
@@ -51,7 +64,10 @@ interface VariantFormData {
 }
 
 const DEFAULT_VARIANT: VariantFormData = {
-  name: '', value: '', priceAdjustment: '0', status: 'active',
+  name: '',
+  value: '',
+  priceAdjustment: '0',
+  status: 'active',
 };
 
 export const ProductFormPage: React.FC = () => {
@@ -61,6 +77,7 @@ export const ProductFormPage: React.FC = () => {
 
   const [form, setForm] = useState<ProductFormData>(DEFAULT_FORM);
   const [variants, setVariants] = useState<ProductVariant[]>([]);
+  const [taxRules, setTaxRules] = useState<TaxRule[]>([]);
   const [loading, setLoading] = useState(!isNew);
   const [saving, setSaving] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -68,20 +85,18 @@ export const ProductFormPage: React.FC = () => {
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [savedProductId, setSavedProductId] = useState<string | null>(isNew ? null : (id ?? null));
 
-  // Add variant state
+  // Add / Edit variant state
   const [variantForm, setVariantForm] = useState<VariantFormData>(DEFAULT_VARIANT);
+  const [editingVariantId, setEditingVariantId] = useState<string | null>(null);
   const [savingVariant, setSavingVariant] = useState(false);
   const [variantError, setVariantError] = useState<string | null>(null);
   const [variantDialog, setVariantDialog] = useState(false);
-  const [deletingVariantId, setDeletingVariantId] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!isNew && id) {
-      loadProduct(id);
-    }
-  }, [id, isNew]);
+  // Delete variant confirmation
+  const [deleteVariantTarget, setDeleteVariantTarget] = useState<ProductVariant | null>(null);
+  const [deletingVariant, setDeletingVariant] = useState(false);
 
-  const loadProduct = async (productId: string) => {
+  const loadProduct = React.useCallback(async (productId: string) => {
     setLoading(true);
     try {
       const resp = await productsApi.getById(productId);
@@ -91,12 +106,13 @@ export const ProductFormPage: React.FC = () => {
         code: p.code ?? '',
         category: p.category ?? '',
         type: p.type ?? 'Service',
-        salesPrice: p.salesPrice ?? '',
-        costPrice: p.costPrice ?? '',
+        salesPrice: p.salesPrice !== undefined && p.salesPrice !== null ? String(p.salesPrice) : '',
+        costPrice: p.costPrice !== undefined && p.costPrice !== null ? String(p.costPrice) : '',
         description: p.description ?? '',
         notes: p.notes ?? '',
         status: p.status ?? 'active',
         isRecurring: p.isRecurring ?? true,
+        taxRule: p.taxRule?._id || p.taxRule || '',
       });
       setVariants(p.variants ?? []);
     } catch (e: any) {
@@ -104,27 +120,39 @@ export const ProductFormPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    taxesApi.list({ status: 'active', limit: 100 })
+      .then((resp) => setTaxRules((resp.data as any) || []))
+      .catch(() => setTaxRules([]));
+  }, []);
+
+  useEffect(() => {
+    if (!isNew && id) {
+      loadProduct(id);
+    }
+  }, [id, isNew, loadProduct]);
 
   const validate = (): boolean => {
     const errs: Record<string, string> = {};
     if (!form.name.trim()) errs.name = 'Product name is required';
-    else if (form.name.length < 2) errs.name = 'Product name must be at least 2 characters';
+    else if (form.name.trim().length < 2) errs.name = 'Product name must be at least 2 characters';
     if (!form.code.trim()) errs.code = 'Product code is required';
-    else if (!/^[A-Z0-9_-]+$/i.test(form.code)) errs.code = 'Code must only contain letters, numbers, underscores, or hyphens';
+    else if (!/^[A-Z0-9_-]+$/i.test(form.code.trim())) errs.code = 'Code must only contain letters, numbers, underscores, or hyphens';
     if (!form.category.trim()) errs.category = 'Category is required';
     if (!form.type.trim()) errs.type = 'Type is required';
-    if (!form.salesPrice) errs.salesPrice = 'Sales price is required';
-    else if (isNaN(parseFloat(form.salesPrice)) || parseFloat(form.salesPrice) < 0) errs.salesPrice = 'Invalid sales price';
-    if (form.costPrice && (isNaN(parseFloat(form.costPrice)) || parseFloat(form.costPrice) < 0)) {
+    if (!form.salesPrice.trim()) errs.salesPrice = 'Sales price is required';
+    else if (isNaN(Number(form.salesPrice)) || Number(form.salesPrice) < 0) errs.salesPrice = 'Invalid sales price';
+    if (form.costPrice.trim() && (isNaN(Number(form.costPrice)) || Number(form.costPrice) < 0)) {
       errs.costPrice = 'Invalid cost price';
     }
     setErrors(errs);
     return Object.keys(errs).length === 0;
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     if (!validate()) return;
 
     setSaving(true);
@@ -137,12 +165,13 @@ export const ProductFormPage: React.FC = () => {
         code: form.code.trim().toUpperCase(),
         category: form.category.trim(),
         type: form.type.trim(),
-        salesPrice: parseFloat(form.salesPrice),
-        costPrice: form.costPrice ? parseFloat(form.costPrice) : undefined,
+        salesPrice: Number(form.salesPrice),
+        costPrice: form.costPrice.trim() ? Number(form.costPrice) : undefined,
         description: form.description.trim() || undefined,
         notes: form.notes.trim() || undefined,
         status: form.status,
         isRecurring: form.isRecurring,
+        taxRule: form.taxRule || null,
       };
 
       if (isNew) {
@@ -150,9 +179,10 @@ export const ProductFormPage: React.FC = () => {
         const newId = (resp.data as any)?._id;
         setSavedProductId(newId);
         setSuccessMessage('Product created successfully!');
-        setTimeout(() => navigate(`/admin/products/${newId}`), 800);
+        setTimeout(() => navigate(`/admin/products/${newId}`), 600);
       } else {
         await productsApi.update(id!, payload);
+        await loadProduct(id!);
         setSuccessMessage('Product updated successfully!');
         setTimeout(() => setSuccessMessage(null), 3000);
       }
@@ -168,52 +198,90 @@ export const ProductFormPage: React.FC = () => {
     }
   };
 
-  const handleAddVariant = async () => {
+  const openAddVariant = () => {
+    setEditingVariantId(null);
+    setVariantForm(DEFAULT_VARIANT);
+    setVariantError(null);
+    setVariantDialog(true);
+  };
+
+  const openEditVariant = (v: ProductVariant) => {
+    setEditingVariantId(v._id);
+    setVariantForm({
+      name: v.name,
+      value: v.value || '',
+      priceAdjustment: String(v.priceAdjustment ?? '0'),
+      status: v.status,
+    });
+    setVariantError(null);
+    setVariantDialog(true);
+  };
+
+  const handleSaveVariant = async () => {
     if (!variantForm.name.trim() || !variantForm.value.trim()) {
       setVariantError('Variant name and value are required');
       return;
     }
+    const adj = Number(variantForm.priceAdjustment);
+    if (isNaN(adj)) {
+      setVariantError('Price adjustment must be a valid number');
+      return;
+    }
+    if (addDecimalPreview(form.salesPrice || '0', variantForm.priceAdjustment || '0') < 0) {
+      setVariantError('Calculated variant price cannot be negative');
+      return;
+    }
+
     const productId = savedProductId || id;
     if (!productId) {
       setVariantError('Save the product first before adding variants');
       return;
     }
+
     setSavingVariant(true);
     setVariantError(null);
     try {
-      await productsApi.createVariant(productId, {
+      const payload = {
         name: variantForm.name.trim(),
         value: variantForm.value.trim(),
-        priceAdjustment: parseFloat(variantForm.priceAdjustment) || 0,
+        priceAdjustment: adj,
         status: variantForm.status,
-      });
+      };
+
+      if (editingVariantId) {
+        await productsApi.updateVariant(productId, editingVariantId, payload);
+      } else {
+        await productsApi.createVariant(productId, payload);
+      }
       setVariantForm(DEFAULT_VARIANT);
+      setEditingVariantId(null);
       setVariantDialog(false);
       await loadProduct(productId);
     } catch (e: any) {
-      setVariantError(e?.message || 'Failed to add variant');
+      setVariantError(e?.message || 'Failed to save variant');
     } finally {
       setSavingVariant(false);
     }
   };
 
-  const handleDeleteVariant = async (variantId: string) => {
+  const handleConfirmDeleteVariant = async () => {
     const productId = savedProductId || id;
-    if (!productId) return;
-    setDeletingVariantId(variantId);
+    if (!productId || !deleteVariantTarget) return;
+    setDeletingVariant(true);
     try {
-      await productsApi.deleteVariant(productId, variantId);
+      await productsApi.deleteVariant(productId, deleteVariantTarget._id);
+      setDeleteVariantTarget(null);
       await loadProduct(productId);
     } catch (e: any) {
       setGlobalError(e?.message || 'Failed to delete variant');
     } finally {
-      setDeletingVariantId(null);
+      setDeletingVariant(false);
     }
   };
 
   const setField = (key: keyof ProductFormData, value: any) => {
-    setForm(f => ({ ...f, [key]: value }));
-    if (errors[key]) setErrors(e => ({ ...e, [key]: '' }));
+    setForm((f) => ({ ...f, [key]: value }));
+    if (errors[key]) setErrors((e) => ({ ...e, [key]: '' }));
   };
 
   if (loading) {
@@ -224,13 +292,14 @@ export const ProductFormPage: React.FC = () => {
     );
   }
 
-  const basePrice = parseFloat(form.salesPrice) || 0;
+  const basePrice = Number(form.salesPrice) || 0;
+  const previewVariantPrice = addDecimalPreview(form.salesPrice || '0', variantForm.priceAdjustment || '0');
 
   return (
     <div className="space-y-6 max-w-4xl mx-auto">
       {/* Header */}
       <div className="flex items-center gap-4">
-        <Button variant="ghost" size="icon" onClick={() => navigate('/admin/products')}>
+        <Button type="button" variant="ghost" size="icon" onClick={() => navigate('/admin/products')}>
           <ArrowLeft className="h-4 w-4" />
         </Button>
         <div className="flex-1">
@@ -238,12 +307,13 @@ export const ProductFormPage: React.FC = () => {
             {isNew ? 'New Product' : `Edit: ${form.name || '...'}`}
           </h2>
           <p className="text-sm text-muted-foreground">
-            {isNew ? 'Create a new product in your catalog' : 'Update product details and variants'}
+            {isNew ? 'Create a new product in your catalog' : 'Update product details, pricing, and variants'}
           </p>
         </div>
         <Button
           id="save-product-btn"
-          onClick={handleSubmit}
+          type="button"
+          onClick={() => handleSubmit()}
           disabled={saving}
         >
           {saving ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Save className="h-4 w-4 mr-2" />}
@@ -251,7 +321,6 @@ export const ProductFormPage: React.FC = () => {
         </Button>
       </div>
 
-      {/* Success / Error banners */}
       {successMessage && (
         <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-sm">
           {successMessage}
@@ -346,9 +415,9 @@ export const ProductFormPage: React.FC = () => {
 
             <Card>
               <CardHeader>
-                <CardTitle className="text-base">Pricing</CardTitle>
+                <CardTitle className="text-base">Pricing & Tax</CardTitle>
               </CardHeader>
-              <CardContent className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+              <CardContent className="grid grid-cols-1 sm:grid-cols-3 gap-5">
                 <div className="space-y-1.5">
                   <Label htmlFor="sales-price">Sales Price (USD) *</Label>
                   <div className="relative">
@@ -384,12 +453,32 @@ export const ProductFormPage: React.FC = () => {
                   </div>
                   {errors.costPrice && <p className="text-xs text-destructive">{errors.costPrice}</p>}
                 </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="product-tax-rule">Default Tax Rule</Label>
+                  <Select
+                    value={form.taxRule || 'none'}
+                    onValueChange={(v) => setField('taxRule', v === 'none' ? '' : v)}
+                  >
+                    <SelectTrigger id="product-tax-rule">
+                      <SelectValue placeholder="No tax rule" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">No tax rule</SelectItem>
+                      {taxRules.map((tr) => (
+                        <SelectItem key={tr._id} value={tr._id}>
+                          {tr.name} ({parseFloat(tr.rate).toFixed(2)}%)
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
               </CardContent>
             </Card>
 
             <Card>
               <CardHeader>
-                <CardTitle className="text-base">Options & Settings</CardTitle>
+                <CardTitle className="text-base">Options & Notes</CardTitle>
               </CardHeader>
               <CardContent className="space-y-5">
                 <div className="flex items-center justify-between">
@@ -419,7 +508,7 @@ export const ProductFormPage: React.FC = () => {
                 </div>
 
                 <div className="space-y-1.5">
-                  <Label htmlFor="product-notes">Internal Notes</Label>
+                  <Label htmlFor="product-notes">Notes</Label>
                   <Textarea
                     id="product-notes"
                     value={form.notes}
@@ -438,7 +527,7 @@ export const ProductFormPage: React.FC = () => {
         <TabsContent value="variants" className="space-y-4 pt-4">
           <Card>
             <CardHeader>
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-4">
                 <div>
                   <CardTitle className="text-base">Product Variants</CardTitle>
                   <CardDescription className="text-xs mt-1">
@@ -446,17 +535,18 @@ export const ProductFormPage: React.FC = () => {
                     {' '}— Variant price = Base + Adjustment
                   </CardDescription>
                 </div>
-                <Button size="sm" onClick={() => setVariantDialog(true)}>
+                <Button type="button" size="sm" onClick={openAddVariant}>
                   <Plus className="h-4 w-4 mr-1" />
                   Add Variant
                 </Button>
               </div>
             </CardHeader>
             <CardContent>
-              {/* Variant Add Form */}
               {variantDialog && (
                 <div className="mb-5 p-4 rounded-xl border border-primary/30 bg-primary/5 space-y-4">
-                  <div className="text-sm font-semibold text-foreground">New Variant</div>
+                  <div className="text-sm font-semibold text-foreground">
+                    {editingVariantId ? 'Edit Variant' : 'New Variant'}
+                  </div>
                   {variantError && (
                     <p className="text-xs text-destructive">{variantError}</p>
                   )}
@@ -464,17 +554,19 @@ export const ProductFormPage: React.FC = () => {
                     <div className="space-y-1">
                       <Label>Variant Name *</Label>
                       <Input
+                        id="variant-name"
                         placeholder="e.g. Brand"
                         value={variantForm.name}
-                        onChange={(e) => setVariantForm(f => ({ ...f, name: e.target.value }))}
+                        onChange={(e) => setVariantForm((f) => ({ ...f, name: e.target.value }))}
                       />
                     </div>
                     <div className="space-y-1">
                       <Label>Variant Value *</Label>
                       <Input
+                        id="variant-value"
                         placeholder="e.g. Odoo"
                         value={variantForm.value}
-                        onChange={(e) => setVariantForm(f => ({ ...f, value: e.target.value }))}
+                        onChange={(e) => setVariantForm((f) => ({ ...f, value: e.target.value }))}
                       />
                     </div>
                     <div className="space-y-1">
@@ -482,51 +574,63 @@ export const ProductFormPage: React.FC = () => {
                       <div className="relative">
                         <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground text-sm">$</span>
                         <Input
+                          id="variant-adjustment"
                           type="number"
                           step="0.01"
                           placeholder="e.g. 560"
                           className="pl-7 font-mono"
                           value={variantForm.priceAdjustment}
-                          onChange={(e) => setVariantForm(f => ({ ...f, priceAdjustment: e.target.value }))}
+                          onChange={(e) => setVariantForm((f) => ({ ...f, priceAdjustment: e.target.value }))}
                         />
                       </div>
                       <p className="text-xs text-muted-foreground">
-                        Final price: <span className="font-mono text-foreground">
-                          {formatCurrency(basePrice + (parseFloat(variantForm.priceAdjustment) || 0))}
+                        Final price:{' '}
+                        <span className={`font-mono font-semibold ${previewVariantPrice < 0 ? 'text-destructive' : 'text-foreground'}`}>
+                          {formatCurrency(previewVariantPrice)}
                         </span>
                       </p>
                     </div>
                     <div className="space-y-1">
                       <Label>Status</Label>
-                      <Select value={variantForm.status} onValueChange={(v: any) => setVariantForm(f => ({ ...f, status: v }))}>
-                        <SelectTrigger>
+                      <Select value={variantForm.status} onValueChange={(v: any) => setVariantForm((f) => ({ ...f, status: v }))}>
+                        <SelectTrigger id="variant-status">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
                           <SelectItem value="active">Active</SelectItem>
                           <SelectItem value="inactive">Inactive</SelectItem>
+                          <SelectItem value="discontinued">Discontinued</SelectItem>
                         </SelectContent>
                       </Select>
                     </div>
                   </div>
                   <div className="flex gap-2 justify-end">
-                    <Button variant="ghost" size="sm" onClick={() => { setVariantDialog(false); setVariantError(null); setVariantForm(DEFAULT_VARIANT); }}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setVariantDialog(false);
+                        setEditingVariantId(null);
+                        setVariantError(null);
+                        setVariantForm(DEFAULT_VARIANT);
+                      }}
+                    >
                       Cancel
                     </Button>
-                    <Button size="sm" onClick={handleAddVariant} disabled={savingVariant}>
-                      {savingVariant ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : null}
-                      Add Variant
+                    <Button type="button" size="sm" onClick={handleSaveVariant} disabled={savingVariant}>
+                      {savingVariant && <Loader2 className="h-4 w-4 animate-spin mr-1" />}
+                      {editingVariantId ? 'Save Variant' : 'Add Variant'}
                     </Button>
                   </div>
                 </div>
               )}
 
-              {/* Variants List */}
               {variants.length === 0 && !variantDialog && (
                 <div className="flex flex-col items-center justify-center py-12 text-center">
                   <Package className="h-10 w-10 text-muted-foreground/50 mb-3" />
                   <p className="text-sm text-muted-foreground">No variants added yet.</p>
-                  <Button variant="outline" size="sm" className="mt-4" onClick={() => setVariantDialog(true)}>
+                  <Button type="button" variant="outline" size="sm" className="mt-4" onClick={openAddVariant}>
                     <Plus className="h-4 w-4 mr-1" /> Add First Variant
                   </Button>
                 </div>
@@ -536,42 +640,52 @@ export const ProductFormPage: React.FC = () => {
                 {variants.map((v) => (
                   <div
                     key={v._id}
-                    className="flex items-center justify-between rounded-lg border border-border/60 p-4 hover:border-primary/30 transition-colors"
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-border/60 p-4 hover:border-primary/30 transition-colors"
                   >
-                    <div className="flex items-center gap-4 flex-1">
+                    <div className="flex items-center gap-4 flex-1 min-w-0">
                       <div className="h-9 w-9 rounded-lg bg-secondary flex items-center justify-center shrink-0">
                         <Package className="h-4 w-4 text-secondary-foreground" />
                       </div>
-                      <div>
-                        <div className="font-medium text-sm text-foreground">{v.name}: <span className="text-primary">{v.value}</span></div>
-                        <div className="text-xs text-muted-foreground font-mono">{v.sku}</div>
+                      <div className="min-w-0">
+                        <div className="font-medium text-sm text-foreground truncate">
+                          {v.name}: <span className="text-primary">{v.value}</span>
+                        </div>
+                        <div className="text-xs text-muted-foreground font-mono truncate">{v.sku}</div>
                       </div>
                     </div>
-                    <div className="flex items-center gap-4">
-                      <div className="text-right hidden sm:block">
+                    <div className="flex items-center justify-between sm:justify-end gap-4">
+                      <div className="text-left sm:text-right">
                         <div className="font-mono font-semibold text-sm text-foreground">
-                          {formatCurrency(parseFloat(v.price) || 0)}
+                          {formatCurrency(parseFloat(String(v.price)) || 0)}
                         </div>
                         <div className="text-xs text-muted-foreground">
-                          {parseFloat(v.priceAdjustment) >= 0 ? '+' : ''}
-                          {formatCurrency(parseFloat(v.priceAdjustment) || 0)} adj
+                          {parseFloat(String(v.priceAdjustment)) >= 0 ? '+' : ''}
+                          {formatCurrency(parseFloat(String(v.priceAdjustment)) || 0)} adj
                         </div>
                       </div>
-                      <Badge className={`text-xs ${v.status === 'active' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-slate-500/15 text-slate-400'}`}>
-                        {v.status}
-                      </Badge>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-8 w-8 text-muted-foreground hover:text-destructive"
-                        disabled={deletingVariantId === v._id}
-                        onClick={() => handleDeleteVariant(v._id)}
-                      >
-                        {deletingVariantId === v._id
-                          ? <Loader2 className="h-4 w-4 animate-spin" />
-                          : <Trash2 className="h-4 w-4" />
-                        }
-                      </Button>
+                      <StatusBadge status={v.status} size="sm" />
+                      <div className="flex items-center gap-1">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8"
+                          title="Edit variant"
+                          onClick={() => openEditVariant(v)}
+                        >
+                          <Edit className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                          title="Delete variant"
+                          onClick={() => setDeleteVariantTarget(v)}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -580,6 +694,17 @@ export const ProductFormPage: React.FC = () => {
           </Card>
         </TabsContent>
       </Tabs>
+
+      <ConfirmationDialog
+        open={Boolean(deleteVariantTarget)}
+        onOpenChange={(open) => { if (!open) setDeleteVariantTarget(null); }}
+        title="Delete Variant"
+        description={`Are you sure you want to delete variant "${deleteVariantTarget?.name}: ${deleteVariantTarget?.value}"?`}
+        confirmLabel="Delete Variant"
+        onConfirm={handleConfirmDeleteVariant}
+        isLoading={deletingVariant}
+        variant="danger"
+      />
     </div>
   );
 };

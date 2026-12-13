@@ -12,7 +12,8 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select';
 import { plansApi, type PlanPayload } from '@/services/plans.api';
-import { productsApi, type Product } from '@/services/products.api';
+import { productsApi, type Product, type ProductVariant } from '@/services/products.api';
+import { taxesApi, type TaxRule } from '@/services/taxes.api';
 import { formatCurrency } from '@/lib/utils';
 
 type BillingInterval = 'daily' | 'weekly' | 'monthly' | 'yearly';
@@ -31,6 +32,7 @@ interface FormData {
   setupFee: string;
   status: 'draft' | 'active' | 'archived';
   isPublic: boolean;
+  taxRule: string;
   autoClose: boolean;
   allowEarlyClosure: boolean;
   allowPause: boolean;
@@ -38,18 +40,32 @@ interface FormData {
 }
 
 const DEFAULT_FORM: FormData = {
-  name: '', code: '', description: '', billingInterval: 'monthly',
-  billingPrice: '', currency: 'USD', minimumQuantity: '1',
-  startDate: new Date().toISOString().slice(0, 10), endDate: '',
-  trialPeriodDays: '0', setupFee: '0', status: 'active',
-  isPublic: true, autoClose: true, allowEarlyClosure: false,
-  allowPause: false, allowRenewal: true,
+  name: '',
+  code: '',
+  description: '',
+  billingInterval: 'monthly',
+  billingPrice: '',
+  currency: 'USD',
+  minimumQuantity: '1',
+  startDate: new Date().toISOString().slice(0, 10),
+  endDate: '',
+  trialPeriodDays: '0',
+  setupFee: '0',
+  status: 'active',
+  isPublic: true,
+  taxRule: '',
+  autoClose: true,
+  allowEarlyClosure: false,
+  allowPause: false,
+  allowRenewal: true,
 };
 
 interface SelectedProduct {
   product: string;
   productName: string;
   productCode: string;
+  variant?: string;
+  availableVariants?: ProductVariant[];
   quantity: number;
   unitPriceOverride: string;
   isOptional: boolean;
@@ -64,6 +80,7 @@ export const PlanFormPage: React.FC = () => {
 
   const [form, setForm] = useState<FormData>(DEFAULT_FORM);
   const [selectedProducts, setSelectedProducts] = useState<SelectedProduct[]>([]);
+  const [taxRules, setTaxRules] = useState<TaxRule[]>([]);
   const [loading, setLoading] = useState(!isNew);
   const [saving, setSaving] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -76,13 +93,7 @@ export const PlanFormPage: React.FC = () => {
   const [availableProducts, setAvailableProducts] = useState<Product[]>([]);
   const [loadingProducts, setLoadingProducts] = useState(false);
 
-  useEffect(() => {
-    if (!isNew && id) {
-      loadPlan(id);
-    }
-  }, [id, isNew]);
-
-  const loadPlan = async (planId: string) => {
+  const loadPlan = React.useCallback(async (planId: string) => {
     setLoading(true);
     try {
       const resp = await plansApi.getById(planId);
@@ -92,15 +103,16 @@ export const PlanFormPage: React.FC = () => {
         code: p.code ?? '',
         description: p.description ?? '',
         billingInterval: (p.billingCycle ?? 'monthly') as BillingInterval,
-        billingPrice: p.basePrice ?? '',
+        billingPrice: p.basePrice !== undefined && p.basePrice !== null ? String(p.basePrice) : '',
         currency: p.currency ?? 'USD',
         minimumQuantity: String(p.minimumQuantity ?? 1),
         startDate: p.startDate ? new Date(p.startDate).toISOString().slice(0, 10) : '',
         endDate: p.endDate ? new Date(p.endDate).toISOString().slice(0, 10) : '',
         trialPeriodDays: String(p.trialPeriodDays ?? 0),
-        setupFee: p.setupFee ?? '0',
+        setupFee: p.setupFee !== undefined && p.setupFee !== null ? String(p.setupFee) : '0',
         status: p.status ?? 'active',
         isPublic: p.isPublic ?? true,
+        taxRule: p.taxRule?._id || p.taxRule || '',
         autoClose: p.autoClose ?? true,
         allowEarlyClosure: p.allowEarlyClosure ?? false,
         allowPause: p.allowPause ?? false,
@@ -108,23 +120,50 @@ export const PlanFormPage: React.FC = () => {
       });
 
       if (p.products) {
-        setSelectedProducts(p.products.map((pp: any) => ({
-          product: pp.product?._id || pp.product,
-          productName: pp.product?.name || 'Unknown',
-          productCode: pp.product?.code || '',
-          quantity: pp.quantity ?? 1,
-          unitPriceOverride: pp.unitPriceOverride ?? '',
-          isOptional: pp.isOptional ?? false,
-          pricingType: pp.pricingType ?? 'per_unit',
-          sortOrder: pp.sortOrder ?? 0,
-        })));
+        const mappedProducts: SelectedProduct[] = await Promise.all(
+          p.products.map(async (pp: any) => {
+            const productId = pp.product?._id || pp.product;
+            let variants: ProductVariant[] = [];
+            try {
+              const vResp = await productsApi.listVariants(productId);
+              variants = (vResp.data as any) || [];
+            } catch {
+              variants = [];
+            }
+            return {
+              product: productId,
+              productName: pp.product?.name || 'Unknown',
+              productCode: pp.product?.code || '',
+              variant: pp.variant?._id || pp.variant || undefined,
+              availableVariants: variants,
+              quantity: pp.quantity ?? 1,
+              unitPriceOverride: pp.unitPriceOverride !== undefined && pp.unitPriceOverride !== null ? String(pp.unitPriceOverride) : '',
+              isOptional: pp.isOptional ?? false,
+              pricingType: pp.pricingType ?? 'per_unit',
+              sortOrder: pp.sortOrder ?? 0,
+            };
+          })
+        );
+        setSelectedProducts(mappedProducts);
       }
     } catch (e: any) {
       setGlobalError(e?.message || 'Failed to load plan');
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    taxesApi.list({ status: 'active', limit: 100 })
+      .then((resp) => setTaxRules((resp.data as any) || []))
+      .catch(() => setTaxRules([]));
+  }, []);
+
+  useEffect(() => {
+    if (!isNew && id) {
+      loadPlan(id);
+    }
+  }, [id, isNew, loadPlan]);
 
   const searchProducts = async (q: string) => {
     setLoadingProducts(true);
@@ -144,14 +183,22 @@ export const PlanFormPage: React.FC = () => {
     }
   }, [productSearch, productPickerOpen]);
 
-  const addProduct = (product: Product) => {
+  const addProduct = async (product: Product) => {
     if (selectedProducts.some((p) => p.product === product._id)) return;
+    let variants: ProductVariant[] = [];
+    try {
+      const vResp = await productsApi.listVariants(product._id);
+      variants = ((vResp.data as any) || []).filter((v: ProductVariant) => v.status === 'active');
+    } catch {
+      variants = [];
+    }
     setSelectedProducts((prev) => [
       ...prev,
       {
         product: product._id,
         productName: product.name,
         productCode: product.code,
+        availableVariants: variants,
         quantity: 1,
         unitPriceOverride: '',
         isOptional: false,
@@ -169,15 +216,22 @@ export const PlanFormPage: React.FC = () => {
   const validate = (): boolean => {
     const errs: Record<string, string> = {};
     if (!form.name.trim()) errs.name = 'Plan name is required';
+    else if (form.name.trim().length < 2) errs.name = 'Plan name must be at least 2 characters';
     if (!form.code.trim()) errs.code = 'Plan code is required';
-    else if (!/^[A-Z0-9_-]+$/i.test(form.code)) errs.code = 'Code must only contain letters, numbers, underscores, or hyphens';
-    if (!form.billingPrice) errs.billingPrice = 'Billing price is required';
-    else if (isNaN(parseFloat(form.billingPrice)) || parseFloat(form.billingPrice) < 0) errs.billingPrice = 'Invalid price';
+    else if (!/^[A-Z0-9_-]+$/i.test(form.code.trim())) errs.code = 'Code must only contain letters, numbers, underscores, or hyphens';
+    if (!form.billingPrice.trim()) errs.billingPrice = 'Billing price is required';
+    else if (isNaN(Number(form.billingPrice)) || Number(form.billingPrice) < 0) errs.billingPrice = 'Invalid billing price';
+    if (form.setupFee.trim() && (isNaN(Number(form.setupFee)) || Number(form.setupFee) < 0)) {
+      errs.setupFee = 'Invalid setup fee';
+    }
     if (!form.startDate) errs.startDate = 'Start date is required';
     if (form.endDate && form.startDate && new Date(form.endDate) < new Date(form.startDate)) {
-      errs.endDate = 'End date must be after start date';
+      errs.endDate = 'End date must be on or after start date';
     }
-    if (!form.minimumQuantity || parseInt(form.minimumQuantity) < 1) errs.minimumQuantity = 'Minimum quantity must be at least 1';
+    const minQty = Number(form.minimumQuantity);
+    if (!form.minimumQuantity || !Number.isInteger(minQty) || minQty < 1) {
+      errs.minimumQuantity = 'Minimum quantity must be a whole number of at least 1';
+    }
     setErrors(errs);
     return Object.keys(errs).length === 0;
   };
@@ -196,26 +250,28 @@ export const PlanFormPage: React.FC = () => {
         code: form.code.trim().toUpperCase(),
         description: form.description.trim() || undefined,
         billingInterval: form.billingInterval,
-        billingPrice: parseFloat(form.billingPrice),
+        billingPrice: Number(form.billingPrice),
         currency: form.currency,
-        minimumQuantity: parseInt(form.minimumQuantity),
+        minimumQuantity: parseInt(form.minimumQuantity, 10),
         startDate: form.startDate,
         endDate: form.endDate || null,
-        trialPeriodDays: parseInt(form.trialPeriodDays) || 0,
-        setupFee: parseFloat(form.setupFee) || 0,
+        trialPeriodDays: parseInt(form.trialPeriodDays, 10) || 0,
+        setupFee: form.setupFee.trim() ? Number(form.setupFee) : 0,
         status: form.status,
         isPublic: form.isPublic,
+        taxRule: form.taxRule || null,
         autoClose: form.autoClose,
         allowEarlyClosure: form.allowEarlyClosure,
         allowPause: form.allowPause,
         allowRenewal: form.allowRenewal,
-        products: selectedProducts.map((sp) => ({
+        products: selectedProducts.map((sp, idx) => ({
           product: sp.product,
-          quantity: sp.quantity,
-          unitPriceOverride: sp.unitPriceOverride ? parseFloat(sp.unitPriceOverride) : undefined,
+          variant: sp.variant || undefined,
+          quantity: Math.max(1, sp.quantity || 1),
+          unitPriceOverride: sp.unitPriceOverride ? Number(sp.unitPriceOverride) : undefined,
           isOptional: sp.isOptional,
           pricingType: sp.pricingType,
-          sortOrder: sp.sortOrder,
+          sortOrder: idx,
         })),
       };
 
@@ -223,9 +279,10 @@ export const PlanFormPage: React.FC = () => {
         const resp = await plansApi.create(payload);
         const newId = (resp.data as any)?._id;
         setSuccessMessage('Plan created!');
-        setTimeout(() => navigate(`/admin/plans/${newId}`), 800);
+        setTimeout(() => navigate(`/admin/plans/${newId}`), 600);
       } else {
         await plansApi.update(id!, payload);
+        await loadPlan(id!);
         setSuccessMessage('Plan updated!');
         setTimeout(() => setSuccessMessage(null), 3000);
       }
@@ -242,8 +299,8 @@ export const PlanFormPage: React.FC = () => {
   };
 
   const setField = (key: keyof FormData, value: any) => {
-    setForm(f => ({ ...f, [key]: value }));
-    if (errors[key]) setErrors(e => ({ ...e, [key]: '' }));
+    setForm((f) => ({ ...f, [key]: value }));
+    if (errors[key]) setErrors((e) => ({ ...e, [key]: '' }));
   };
 
   if (loading) {
@@ -258,7 +315,7 @@ export const PlanFormPage: React.FC = () => {
     <div className="space-y-6 max-w-4xl mx-auto">
       {/* Header */}
       <div className="flex items-center gap-4">
-        <Button variant="ghost" size="icon" onClick={() => navigate('/admin/plans')}>
+        <Button type="button" variant="ghost" size="icon" onClick={() => navigate('/admin/plans')}>
           <ArrowLeft className="h-4 w-4" />
         </Button>
         <div className="flex-1">
@@ -266,10 +323,10 @@ export const PlanFormPage: React.FC = () => {
             {isNew ? 'New Subscription Plan' : `Edit: ${form.name || '...'}`}
           </h2>
           <p className="text-sm text-muted-foreground">
-            Configure billing intervals, pricing policies, and attached products.
+            Configure billing intervals, pricing policies, validity dates, and attached products.
           </p>
         </div>
-        <Button id="save-plan-btn" onClick={handleSubmit} disabled={saving}>
+        <Button id="save-plan-btn" type="button" onClick={() => handleSubmit()} disabled={saving}>
           {saving ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Save className="h-4 w-4 mr-2" />}
           {isNew ? 'Create Plan' : 'Save Changes'}
         </Button>
@@ -283,7 +340,6 @@ export const PlanFormPage: React.FC = () => {
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Left column - main form */}
         <div className="lg:col-span-2 space-y-5">
           <Card>
             <CardHeader><CardTitle className="text-base">Basic Information</CardTitle></CardHeader>
@@ -366,9 +422,10 @@ export const PlanFormPage: React.FC = () => {
                     value={form.setupFee}
                     onChange={(e) => setField('setupFee', e.target.value)}
                     placeholder="0.00"
-                    className="pl-7 font-mono"
+                    className={`pl-7 font-mono ${errors.setupFee ? 'border-destructive' : ''}`}
                   />
                 </div>
+                {errors.setupFee && <p className="text-xs text-destructive">{errors.setupFee}</p>}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="trial-days">Trial Period (days)</Label>
@@ -390,6 +447,25 @@ export const PlanFormPage: React.FC = () => {
                   className={errors.minimumQuantity ? 'border-destructive' : ''}
                 />
                 {errors.minimumQuantity && <p className="text-xs text-destructive">{errors.minimumQuantity}</p>}
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="plan-tax-rule">Tax Rule</Label>
+                <Select
+                  value={form.taxRule || 'none'}
+                  onValueChange={(v) => setField('taxRule', v === 'none' ? '' : v)}
+                >
+                  <SelectTrigger id="plan-tax-rule">
+                    <SelectValue placeholder="No tax rule" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">No tax rule</SelectItem>
+                    {taxRules.map((tr) => (
+                      <SelectItem key={tr._id} value={tr._id}>
+                        {tr.name} ({parseFloat(tr.rate).toFixed(2)}%)
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             </CardContent>
           </Card>
@@ -427,8 +503,8 @@ export const PlanFormPage: React.FC = () => {
           <Card>
             <CardHeader>
               <div className="flex items-center justify-between">
-                <CardTitle className="text-base">Attached Products</CardTitle>
-                <Button size="sm" variant="outline" onClick={() => setProductPickerOpen(true)}>
+                <CardTitle className="text-base">Associated Products</CardTitle>
+                <Button type="button" size="sm" variant="outline" onClick={() => setProductPickerOpen(true)}>
                   <Plus className="h-3.5 w-3.5 mr-1" />Attach Product
                 </Button>
               </div>
@@ -458,38 +534,62 @@ export const PlanFormPage: React.FC = () => {
                       >
                         <div>
                           <div className="text-sm font-medium text-foreground">{p.name}</div>
-                          <div className="text-xs text-muted-foreground font-mono">{p.code} • {formatCurrency(parseFloat(p.salesPrice) || 0)}</div>
+                          <div className="text-xs text-muted-foreground font-mono">
+                            {p.code} • {formatCurrency(parseFloat(String(p.salesPrice)) || 0)}
+                          </div>
                         </div>
-                        {selectedProducts.some(sp => sp.product === p._id) && (
+                        {selectedProducts.some((sp) => sp.product === p._id) && (
                           <Badge className="text-xs bg-primary/10 text-primary">Added</Badge>
                         )}
                       </div>
                     ))}
                   </div>
-                  <Button variant="ghost" size="sm" onClick={() => setProductPickerOpen(false)}>Close</Button>
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setProductPickerOpen(false)}>Close</Button>
                 </div>
               )}
 
               {selectedProducts.length === 0 && !productPickerOpen && (
                 <div className="text-center py-8 text-muted-foreground text-sm">
-                  No products attached. Attach products to define what's included in this plan.
+                  No products attached. Attach products to define what&apos;s included in this plan.
                 </div>
               )}
 
               <div className="space-y-2">
                 {selectedProducts.map((sp, idx) => (
-                  <div key={sp.product} className="flex items-center gap-3 rounded-lg border border-border/50 p-3">
+                  <div key={sp.product} className="flex flex-col sm:flex-row sm:items-center gap-3 rounded-lg border border-border/50 p-3">
                     <div className="flex-1 min-w-0">
                       <div className="text-sm font-medium text-foreground">{sp.productName}</div>
                       <div className="text-xs text-muted-foreground font-mono">{sp.productCode}</div>
                     </div>
+                    {sp.availableVariants && sp.availableVariants.length > 0 && (
+                      <Select
+                        value={sp.variant || 'base'}
+                        onValueChange={(v) => {
+                          const copy = [...selectedProducts];
+                          copy[idx].variant = v === 'base' ? undefined : v;
+                          setSelectedProducts(copy);
+                        }}
+                      >
+                        <SelectTrigger className="w-[160px] h-8 text-xs">
+                          <SelectValue placeholder="Variant" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="base">Base Product</SelectItem>
+                          {sp.availableVariants.map((v) => (
+                            <SelectItem key={v._id} value={v._id}>
+                              {v.name}: {v.value}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    )}
                     <div className="flex items-center gap-2">
                       <Input
                         type="number" min="1"
                         value={sp.quantity}
                         onChange={(e) => {
                           const copy = [...selectedProducts];
-                          copy[idx].quantity = parseInt(e.target.value) || 1;
+                          copy[idx].quantity = Math.max(1, parseInt(e.target.value, 10) || 1);
                           setSelectedProducts(copy);
                         }}
                         className="w-16 text-center text-xs h-7 font-mono"
@@ -509,6 +609,7 @@ export const PlanFormPage: React.FC = () => {
                       Optional
                     </label>
                     <Button
+                      type="button"
                       variant="ghost" size="icon"
                       className="h-7 w-7 text-muted-foreground hover:text-destructive"
                       onClick={() => removeProduct(sp.product)}

@@ -29,6 +29,7 @@ export const ROUTE_PATHS = {
   ADMIN_STAFF: '/admin/staff',
   ADMIN_PRODUCTS: '/admin/products',
   ADMIN_PLANS: '/admin/plans',
+  ADMIN_TAXES: '/admin/taxes',
   ADMIN_REPORTS: '/admin/reports',
   ADMIN_SETTINGS: '/admin/settings',
 
@@ -167,6 +168,20 @@ export const APP_ROUTES: Record<string, RouteMetadata> = {
     showInNav: true,
     navCategory: 'admin',
     iconName: 'Layers',
+  },
+  ADMIN_TAXES: {
+    id: 'admin-taxes',
+    path: ROUTE_PATHS.ADMIN_TAXES,
+    title: 'Tax Rules & Calculation',
+    breadcrumb: 'Tax Rules',
+    description: 'Configure tax rules, regional rates, and inclusive/compound behavior.',
+    allowedRoles: ['ADMIN'],
+    isPublic: false,
+    requiresAuth: true,
+    layout: 'dashboard',
+    showInNav: true,
+    navCategory: 'admin',
+    iconName: 'ShieldCheck',
   },
   ADMIN_REPORTS: {
     id: 'admin-reports',

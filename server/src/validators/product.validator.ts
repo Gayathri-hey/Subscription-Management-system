@@ -4,16 +4,21 @@ import { z } from 'zod';
 
 export const CreateProductSchema = z.object({
   name: z.string().min(2, 'Product name must be at least 2 characters').max(200),
-  code: z.string().min(1).max(50).toUpperCase().regex(/^[A-Z0-9_-]+$/, 'Code must only contain uppercase letters, numbers, underscores, and hyphens'),
+  code: z
+    .string()
+    .min(1, 'Product code is required')
+    .max(50)
+    .toUpperCase()
+    .regex(/^[A-Z0-9_-]+$/, 'Code must only contain uppercase letters, numbers, underscores, and hyphens'),
   description: z.string().max(2000).optional(),
   category: z.string().min(1, 'Category is required').max(100),
   type: z.string().min(1, 'Type is required').max(100),
-  salesPrice: z.number({ required_error: 'Sales price is required' }).min(0, 'Sales price cannot be negative'),
+  salesPrice: z.number({ error: 'Sales price is required' }).min(0, 'Sales price cannot be negative'),
   costPrice: z.number().min(0, 'Cost price cannot be negative').optional(),
   notes: z.string().max(5000).optional(),
   status: z.enum(['draft', 'active', 'archived']).default('active'),
   isRecurring: z.boolean().default(true),
-  taxRule: z.string().optional(),
+  taxRule: z.string().optional().nullable(),
 });
 
 export const UpdateProductSchema = CreateProductSchema.partial().extend({
@@ -27,7 +32,7 @@ export const ProductQuerySchema = z.object({
   status: z.enum(['draft', 'active', 'archived']).optional(),
   category: z.string().optional(),
   type: z.string().optional(),
-  sortBy: z.enum(['name', 'code', 'salesPrice', 'category', 'createdAt', 'updatedAt']).default('createdAt'),
+  sortBy: z.enum(['name', 'code', 'salesPrice', 'category', 'type', 'status', 'createdAt', 'updatedAt']).default('createdAt'),
   sortOrder: z.enum(['asc', 'desc']).default('desc'),
 });
 
@@ -36,7 +41,14 @@ export const ProductQuerySchema = z.object({
 export const CreateVariantSchema = z.object({
   name: z.string().min(2, 'Variant name must be at least 2 characters').max(150),
   value: z.string().min(1, 'Variant value is required').max(200),
-  priceAdjustment: z.number({ required_error: 'Price adjustment is required' }),
+  sku: z
+    .string()
+    .min(1)
+    .max(60)
+    .toUpperCase()
+    .regex(/^[A-Z0-9_-]+$/, 'SKU must only contain uppercase letters, numbers, underscores, and hyphens')
+    .optional(),
+  priceAdjustment: z.number({ error: 'Price adjustment is required' }),
   status: z.enum(['active', 'inactive', 'discontinued']).default('active'),
 });
 
